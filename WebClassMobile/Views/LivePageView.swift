@@ -64,6 +64,10 @@ struct LivePageList: View {
             if page.isWorking, page.content != nil {
                 ProgressView("読み込んでいます").padding(.horizontal, 20).padding(.vertical, 12)
                     .glassEffect().padding(.bottom, 8)
+            } else if typing {
+                Button("入力を終える", systemImage: "keyboard.chevron.compact.down") { typing = false }
+                    .labelStyle(.iconOnly).buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+                    .frame(maxWidth: .infinity, alignment: .trailing).listMargin().padding(.bottom, 8)
             } else if let pager = page.content?.pager { PagerBar(page: page, pager: pager) }
         }
         .alert("「\(confirms?.label ?? "")」を実行しますか?", isPresented: Binding(get: { confirms != nil }, set: { if !$0 { confirms = nil } }),
@@ -77,12 +81,6 @@ struct LivePageList: View {
         .alert("操作できませんでした", isPresented: Binding(get: { page.errorMessage != nil }, set: { if !$0 { page.errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(page.errorMessage ?? "") }
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("入力を終える", systemImage: "keyboard.chevron.compact.down") { typing = false }
-            }
-        }
     }
 
     @ViewBuilder private func item(_ block: PageBlock, in table: Bool) -> some View {
@@ -108,16 +106,18 @@ struct LivePageList: View {
             page.set(control, control.maxLength.map { String(new.prefix($0)) } ?? new)
         }
         let title = control.label.isEmpty ? "入力" : control.label
+        // 項目名は欄の上に出しているので、欄の中では繰り返さない
+        let prompt = Text("入力")
         SwiftUI.Group {
             switch control.kind {
             case .text:
-                labeled(control.label) { TextField(title, text: text).textInputAutocapitalization(.never).autocorrectionDisabled().focused($typing) }
+                labeled(control.label) { TextField(title, text: text, prompt: prompt).textInputAutocapitalization(.never).autocorrectionDisabled().focused($typing) }
             case .number:
-                labeled(control.label) { TextField(title, text: text).keyboardType(.numbersAndPunctuation).focused($typing) }
+                labeled(control.label) { TextField(title, text: text, prompt: prompt).keyboardType(.numbersAndPunctuation).focused($typing) }
             case .date, .time:
                 DateField(title: control.label.isEmpty ? (control.kind == .date ? "日付" : "時刻") : control.label, isTime: control.kind == .time, text: text)
             case .multiline:
-                labeled(control.label) { TextField(title, text: text, axis: .vertical).lineLimit(4...).focused($typing) }
+                labeled(control.label) { TextField(title, text: text, prompt: prompt, axis: .vertical).lineLimit(4...).focused($typing) }
             case .password: SecureField(title, text: text).focused($typing)
             case .checkbox:
                 Toggle(control.label.isEmpty || control.namedByRow ? "この行を選ぶ" : control.label, isOn: Binding { page.value(control) == "1" } set: { page.set(control, $0 ? "1" : "") })
@@ -188,10 +188,17 @@ struct LivePageList: View {
             cell.blocks.allSatisfy { $0.control.map { $0.kind == .button || $0.kind == .link || $0.namedByRow } ?? false }
         }
 
+        /// 文字だけが入った最初の列は、行の題名として見せる
+        private var title: String? {
+            guard row.cells.count > 1, let first = row.cells.first, !first.head.isEmpty, first.blocks.count == 1, first.blocks[0].kind == .text,
+                  (first.blocks[0].runs ?? []).map(\.text).joined().contains(/\p{L}/) else { return nil }
+            return first.head
+        }
+
         var body: some View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array((row.cells.filter { !isAction($0) } + row.cells.filter(isAction)).enumerated()), id: \.offset) { _, cell in
-                    if isAction(cell) {
+                    if isAction(cell) || cell.head == title && !cell.head.isEmpty {
                         ForEach(cell.blocks) { content($0) }
                     } else if cell.head.isEmpty || cell.blocks.contains(where: { $0.kind == .control }) {
                         if !cell.head.isEmpty, !cell.blocks.contains(where: { $0.control?.namedByRow == true }) { Text(cell.head).font(.subheadline).foregroundStyle(.secondary) }
@@ -200,7 +207,7 @@ struct LivePageList: View {
                         RowLayout {
                             Text(cell.head).font(.subheadline).foregroundStyle(.secondary)
                         } detail: {
-                            VStack(alignment: .trailing) { ForEach(cell.blocks) { content($0) } }
+                            VStack(alignment: .trailing) { ForEach(cell.blocks) { content($0) } }.font(.subheadline).multilineTextAlignment(.trailing)
                         }
                     }
                 }

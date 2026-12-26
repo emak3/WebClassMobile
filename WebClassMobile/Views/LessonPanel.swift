@@ -104,7 +104,7 @@ struct LessonPanel: View {
                     }
                 }
                 Button(action: openCourse) { Text("コースを開く").frame(maxWidth: .infinity) }
-                    .buttonStyle(.glassProminent).controlSize(.extraLarge)
+                    .buttonStyle(.glassProminent).tint(.prominent).controlSize(.extraLarge)
             }
             .padding(.horizontal, 24).padding(.top, 16).padding(.bottom, 8)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }

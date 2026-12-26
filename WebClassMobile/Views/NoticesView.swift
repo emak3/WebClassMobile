@@ -11,13 +11,14 @@ struct NoticesView: View {
         List {
             Section { ForEach(list?.notices ?? model.home?.notices ?? []) { NoticeRow(notice: $0) } }
             if list?.hasMore == true {
-                Section("WebClass のページを表示") {
-                    Button("過去のお知らせ") { model.open(WebTarget(title: "お知らせ", url: Site.url("information.php/"))) }
+                Section {
+                    Button("過去のお知らせを WebClass で表示") { model.open(WebTarget(title: "お知らせ", url: Site.url("information.php/"))) }
                 }
             }
         }
         .tightTop()
         .navigationTitle("お知らせ")
+        .toolbarTitleDisplayMode(.inlineLarge)
         .refreshable { await load() }
         .task { if list == nil { await load() } }
     }
@@ -42,7 +43,7 @@ struct NoticeView: View {
                     if notice.important {
                         MarkedText("重要", symbol: "exclamationmark.circle.fill", color: .red).font(.subheadline.weight(.semibold))
                     }
-                    Text(document?.title ?? notice.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    Text((document?.title ?? notice.title).replacing(/^\[重要\]\s*/, with: "")).font(.title3.bold()).accessibilityAddTraits(.isHeader)
                     Text([document?.issuer ?? notice.source, document?.date ?? notice.date].filter { !$0.isEmpty }.joined(separator: "\n"))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }

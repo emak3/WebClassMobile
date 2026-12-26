@@ -10,8 +10,10 @@ struct QuizView: View {
 
     @State private var asksToClose = false
     @State private var asksToGrade = false
+    @State private var asksToCheck = false
     @State private var question: PageQuestion?
-    @FocusState private var typing: Bool
+    /// 入力中の回答欄
+    @FocusState private var typing: String?
     @State private var tab = QuizTab.question
 
     enum QuizTab { case question, answer }
@@ -85,14 +87,14 @@ struct QuizView: View {
                     }
                     Button("保存せずに閉じる", role: .destructive) { dismiss() }
                 } message: {
-                    Text("まだ提出していません。このページの回答は保存されません。\(session.hasLimit ? "閉じても制限時間は進みます。" : "")")
+                    Text("\(session.page?.isDrill == true ? "答え合わせをした問題までの結果は、WebClass に残ります。" : "まだ提出していません。このページの回答は保存されません。")\(session.hasLimit ? "閉じても制限時間は進みます。" : "")")
                 }
         }
         if session.phase == .question, let page = session.page {
             ToolbarItem(placement: .topBarLeading) {
                 Menu("その他", systemImage: "ellipsis") {
-                    if page.hasNext, !page.gradeLabel.isEmpty {
-                        Button(page.gradeLabel, systemImage: "checkmark") { askToGrade() }
+                    if page.hasNext || page.canCheck, !page.gradeLabel.isEmpty {
+                        Button(page.isDrill ? "ここで終えて\(gradeLabel)" : gradeLabel, systemImage: "checkmark") { askToGrade() }
                     }
                     if page.canSave {
                         Button("途中保存して終了", systemImage: "square.and.arrow.down") { Task { await session.move(.save) } }
@@ -118,11 +120,11 @@ struct QuizView: View {
         case .question:
             if let page = session.page {
                 Group {
-                    if tab == .answer { QuizSolution(session: session) } else { form(page) }
+                    if let review = page.review { reviewed(page, review) } else if tab == .answer { QuizSolution(session: session) } else { form(page) }
                 }
-                .id(page.page)
+                .id("\(page.page) \(page.review != nil)")
                 .safeAreaBar(edge: .top) { header }
-                .safeAreaBar(edge: .bottom) { if !typing { controls(page) } }
+                .safeAreaBar(edge: .bottom) { if typing == nil { controls(page) } else { typingBar(page) } }
             }
         case .player: ProgressView()
         case .web:
@@ -133,16 +135,16 @@ struct QuizView: View {
                 QuizResultList(result: result, title: item.title)
             } else {
                 notice("提出できました", "checkmark.circle.fill", .green,
-                       "WebClass に新しい結果があることを確認しました。結果の内容は表示できません。") { Button("完了") { dismiss() }.buttonStyle(.glassProminent) }
+                       "WebClass に新しい結果があることを確認しました。結果の内容は表示できません。") { Button("完了") { dismiss() }.buttonStyle(.glassProminent).tint(.prominent) }
             }
         case .saved:
             notice("途中保存しました", "square.and.arrow.down", .secondary,
-                   "まだ提出していません。続きは、同じ項目をもう一度開いて回答してください。") { Button("完了") { dismiss() }.buttonStyle(.glassProminent) }
+                   "まだ提出していません。続きは、同じ項目をもう一度開いて回答してください。") { Button("完了") { dismiss() }.buttonStyle(.glassProminent).tint(.prominent) }
         case .unknown:
             notice("提出を確認できません", "questionmark.circle.fill", .secondary,
                    session.latest == nil ? "WebClass に結果がまだありません。届いていないか、結果が公開されない設定の可能性があります。"
                    : "今回の回答が WebClass に届いたかを判定できません。最新の結果を開き、今回の回答が載っていれば届いています。") {
-                Button("もう一度確認") { Task { await session.confirm() } }.buttonStyle(.glassProminent)
+                Button("もう一度確認") { Task { await session.confirm() } }.buttonStyle(.glassProminent).tint(.prominent)
                 if let latest = session.latest { NavigationLink("最新の結果を見る", value: latest) }
                 if let text = session.typedText {
                     Button("入力した回答をコピー") { UIPasteboard.general.string = text }
@@ -151,7 +153,7 @@ struct QuizView: View {
             }
         case .failed(let message):
             notice("問題を開けません", "exclamationmark.triangle", .secondary, message) {
-                if !session.started { Button("もう一度試す") { Task { await session.open() } }.buttonStyle(.glassProminent) }
+                if !session.started { Button("もう一度試す") { Task { await session.open() } }.buttonStyle(.glassProminent).tint(.prominent) }
                 Button("WebClass のページを表示") { model.openInWebClass() }
             }
         case .unsupported:
@@ -167,6 +169,7 @@ struct QuizView: View {
         ContentUnavailableView {
             Label { Text(title) } icon: { OpticalSymbol(symbol).foregroundStyle(color) }
         } description: { Text(message) } actions: { actions() }
+            .background(Color(.systemGroupedBackground))
     }
 
     // MARK: 開始前
@@ -191,14 +194,15 @@ struct QuizView: View {
                     if session.note.isEmpty { Text("説明はありません。").foregroundStyle(.secondary) }
                     else { RichText(session.note) }
                 } header: { Text("WebClass の説明") } footer: {
-                    Text(hasLimitNote ? "始めると時間を計ります。時間切れの自動送信は、アプリを開いている間だけ動きます。"
+                    Text(session.skippedInfo ? "WebClass に開始画面がない課題です。開いた時点で、利用した記録が残っています。"
+                         : hasLimitNote ? "始めると時間を計ります。時間切れの自動送信は、アプリを開いている間だけ動きます。"
                          : "始めると、WebClass に利用した記録が残ります。")
                 }
             }
             if !session.history.isEmpty {
                 Section {
                     ForEach(Array(session.history.enumerated()), id: \.element.id) { index, link in
-                        NavigationLink(session.history.count == 1 ? "前回の結果" : "結果 \(index + 1)", value: link)
+                        NavigationLink(link.title ?? (session.history.count == 1 ? "前回の結果" : "結果 \(index + 1)"), value: link)
                     }
                 } header: { Text("これまでの結果") } footer: {
                     Text(session.isReadingAnswers ? "公開されている答えを確認しています。"
@@ -208,6 +212,7 @@ struct QuizView: View {
             }
         }
         .tightTop()
+        .headerProminence(.increased)
         .opensWebClassLinks()
         .startBar("\(item.category.isEmpty ? "回答" : item.category)を開始", isEnabled: !session.isBusy) { Task { await session.start() } }
     }
@@ -220,7 +225,7 @@ struct QuizView: View {
             if let end = session.endsAt, session.hasLimit || end.timeIntervalSinceNow < 3600 {
                 QuizCountdown(end: end, title: session.hasLimit ? "残り" : "締切まで")
             }
-            if session.hasAnswers {
+            if session.hasAnswers, session.page?.review == nil {
                 Picker("表示", selection: $tab) {
                     Text("問題").tag(QuizTab.question)
                     Text("答え").tag(QuizTab.answer)
@@ -228,7 +233,7 @@ struct QuizView: View {
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 480)
                 .listMargin().padding(.vertical, 6)
-                .onChange(of: tab) { typing = false }
+                .onChange(of: tab) { typing = nil }
             }
         }
     }
@@ -240,11 +245,7 @@ struct QuizView: View {
                 ForEach(page.media, id: \.self) { QuizMediaView(client: session.client, media: $0) }
                 if page.note.isEmpty, page.media.isEmpty { Text("問題文はありません。").foregroundStyle(.secondary) }
             } header: {
-                HStack {
-                    Text("問 \(page.page)")
-                    Spacer()
-                    if !page.points.isEmpty { Text("\(page.points)点").font(.subheadline) }
-                }
+                ListHeader("問 \(page.page)") { if !page.points.isEmpty { Text("\(page.points)点") } }
             }
             ForEach(page.rows, id: \.field.id) { row in
                 answer(row.field, caption: row.caption, title: row.field == page.fields.first ? "回答" : "")
@@ -252,14 +253,66 @@ struct QuizView: View {
             if !page.closing.isEmpty { Section { RichText(page.closing) } }
         }
         .tightTop()
+        .headerProminence(.increased)
         .scrollDismissesKeyboard(.interactively)
         .opensWebClassLinks()
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("入力を終える", systemImage: "keyboard.chevron.compact.down") { typing = false }
+    }
+
+    /// 一問一答の答え合わせ。選んだ答えと正解、解説を見てから次に進む
+    private func reviewed(_ page: QuizPage, _ review: QuizPage.Review) -> some View {
+        List {
+            Section {
+                LabeledContent {
+                    if !page.points.isEmpty { Text("配点 \(page.points)点").monospacedDigit() }
+                } label: {
+                    switch review.mark {
+                    case "○", "〇", "◯": MarkedText("正解", symbol: "checkmark.circle.fill", color: .green)
+                    case "×", "✕": MarkedText("不正解", symbol: "xmark.circle.fill", color: .red)
+                    default: Text(review.mark.isEmpty ? "結果" : review.mark)
+                    }
+                }
+                .fontWeight(.semibold)
+            }
+            Section("問 \(page.page)") {
+                if !page.note.isEmpty { RichText(page.note) }
+                ForEach(page.media, id: \.self) { QuizMediaView(client: session.client, media: $0) }
+            }
+            if !review.options.isEmpty {
+                Section("選択肢") {
+                    ForEach(review.options, id: \.self) {
+                        ChoiceRow(choice: .init(text: $0.text, isMine: $0.isMine, isCorrect: $0.isCorrect), note: $0.note)
+                    }
+                }
+            }
+            if !review.mine.isEmpty { Section("自分の回答") { RichText(review.mine) } }
+            if !review.correct.isEmpty { Section("正解") { RichText(review.correct) } }
+            if !review.note.isEmpty || !review.media.isEmpty {
+                Section("解説") {
+                    if !review.note.isEmpty { RichText(review.note) }
+                    ForEach(review.media, id: \.self) { QuizMediaView(client: session.client, media: $0) }
+                }
             }
         }
+        .tightTop()
+        .headerProminence(.increased)
+        .opensWebClassLinks()
+    }
+
+    /// キーボードの上に浮かべる、文字数と、入力を終えるボタン。長い回答では欄の下の表示が隠れるので、書いている間もここで見える
+    private func typingBar(_ page: QuizPage) -> some View {
+        GlassEffectContainer {
+            HStack(spacing: 12) {
+                if let field = page.fields.first(where: { $0.name == typing }), field.kind == .text {
+                    LengthLine(field: field, text: session.answers[field.name]?.first ?? "", isShort: true)
+                        .padding(.horizontal, 16).frame(minHeight: 44).glassEffect()
+                }
+                Spacer(minLength: 0)
+                Button("入力を終える", systemImage: "keyboard.chevron.compact.down") { typing = nil }
+                    .labelStyle(.iconOnly).buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+            }
+        }
+        .listMargin()
+        .padding(.bottom, 8)
     }
 
     @ViewBuilder private func answer(_ field: QuizField, caption: String, title: String) -> some View {
@@ -272,12 +325,10 @@ struct QuizView: View {
                     .lineLimit((field.multiline ? 4 : 1)...)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .focused($typing)
+                    .focused($typing, equals: field.name)
             } header: { if !title.isEmpty { Text(title) } } footer: {
-                if !field.isWithinLimit(values) {
-                    MarkedText("\(limit(field))。今のままでは提出されません。", symbol: "exclamationmark.triangle.fill", color: .red)
-                } else if field.multiline || !limit(field).isEmpty {
-                    FactLine(["\(QuizField.length(values.first ?? ""))文字", limit(field)])
+                if field.multiline || field.minLength != nil || field.maxLength != nil {
+                    LengthLine(field: field, text: values.first ?? "")
                 }
             }
         case .radio, .checkbox:
@@ -296,8 +347,9 @@ struct QuizView: View {
                     .accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             } header: {
-                let text = title + (field.kind == .checkbox ? "(複数選べます)" : "")
-                if !text.isEmpty { Text(text) }
+                if !title.isEmpty || field.kind == .checkbox {
+                    ListHeader(title) { if field.kind == .checkbox { Text("複数選べます") } }
+                }
             }
         case .select:
             Section {
@@ -307,10 +359,6 @@ struct QuizView: View {
                 }
             }
         }
-    }
-
-    private func limit(_ field: QuizField) -> String {
-        [field.minLength.map { "\($0)文字以上" }, field.maxLength.map { "\($0)文字以内" }].compactMap { $0 }.joined(separator: "、")
     }
 
     private func text(_ field: QuizField) -> Binding<String> {
@@ -332,7 +380,11 @@ struct QuizView: View {
     private func controls(_ page: QuizPage) -> some View {
         GlassEffectContainer {
             HStack(spacing: 12) {
-                if page.pages.count > 1 {
+                if page.pages.count > 1, !page.canJump, !page.hasPrevious {
+                    Text("\(page.page) / \(page.pages.count)").monospacedDigit()
+                        .padding(.horizontal, 20).frame(minHeight: 50).glassEffect()
+                        .accessibilityLabel("\(page.pages.count)問中\(page.page)問目")
+                } else if page.pages.count > 1 {
                     Button("前の問題", systemImage: "chevron.backward") { Task { await session.move(.previous) } }
                         .labelStyle(.iconOnly)
                         .disabled(!page.hasPrevious)
@@ -350,12 +402,20 @@ struct QuizView: View {
                     .menuOrder(.fixed)
                     .accessibilityLabel("問題の一覧。\(page.pages.count)問中\(page.page)問目")
                 }
-                if page.hasNext {
+                if page.canCheck {
+                    Button { typing = nil; if session.isBlank { asksToCheck = true } else { Task { await session.move(.check) } } } label: {
+                        Text("答え合わせ").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent).tint(.prominent)
+                    .confirmationDialog("回答せずに答え合わせしますか?", isPresented: $asksToCheck, titleVisibility: .visible) {
+                        Button("答え合わせする") { Task { await session.move(.check) } }
+                    } message: { Text("この問題は不正解になり、答え直せません。") }
+                } else if page.hasNext {
                     Button { Task { await session.move(.next) } } label: { Text("次の問題").frame(maxWidth: .infinity) }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(.glassProminent).tint(.prominent)
                 } else {
                     Button { askToGrade() } label: { Text(gradeLabel).frame(maxWidth: .infinity) }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(.glassProminent).tint(.prominent)
                 }
             }
             .buttonStyle(.glass)
@@ -369,11 +429,59 @@ struct QuizView: View {
         } message: { Text(session.gradeWarning) }
     }
 
-    private var gradeLabel: String { session.page.map { $0.gradeLabel.isEmpty ? "終了" : $0.gradeLabel } ?? "終了" }
+    private var gradeLabel: String {
+        let label = session.page?.gradeLabel ?? ""
+        // レポートでは「終了」が提出にあたる
+        if item.isReport, label.isEmpty || label == "終了" { return "提出" }
+        return label.isEmpty ? "終了" : label
+    }
 
     private func askToGrade() {
-        typing = false
+        typing = nil
         asksToGrade = true
+    }
+}
+
+/// 回答の文字数と、最小文字数まであと何文字か
+private struct LengthLine: View {
+    let field: QuizField
+    let text: String
+    /// キーボードの上の1行に収める
+    var isShort = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let count = QuizField.length(text), least = field.minLength ?? 0, most = field.maxLength ?? .max
+        let stacks = !isShort && typeSize.isAccessibilitySize
+        let layout = stacks ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : isShort ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        layout {
+            if isShort { counter(count, least) }
+            if count > most {
+                MarkedText("\(count - most)文字超えています", symbol: "exclamationmark.triangle.fill", color: .red)
+            } else if count < least {
+                MarkedText(count == 0 ? "最小\(least)文字" : isShort ? "あと\(least - count)文字" : "最小\(least)文字まで、あと\(least - count)文字",
+                           symbol: "circle.dashed", color: .gray)
+            } else if least > 0, most - count > most / 10 {
+                MarkedText(isShort ? "最小文字数クリア" : "最小\(least)文字を満たしています", symbol: "checkmark.circle.fill", color: .green)
+            } else if most < .max, most <= 2000 || most - count <= most / 10 {
+                Text("最大\(most)文字").foregroundStyle(.secondary)
+            }
+            if !isShort {
+                if !stacks { Spacer(minLength: 0) }
+                counter(count, least)
+            }
+        }
+        .font(.subheadline)
+        // 一覧の補足は初めから薄いので、本文の色に戻す
+        .foregroundStyle(Color.primary, Color.secondary)
+        .lineLimit(isShort ? 1 : nil)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func counter(_ count: Int, _ least: Int) -> some View {
+        Text(least > 0 && count < least ? "\(count) / \(least)" : "\(count)文字").monospacedDigit().fixedSize()
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("現在\(count)文字")
     }
 }
 
@@ -387,14 +495,22 @@ private struct QuizSolution: View {
                 if !item.answer.isDisclosed {
                     Section { Text("WebClass は、この問題の正解を公開していません。") }
                 }
-                ForEach(item.answer.solutions, id: \.self) { part in
-                    Section(part.title) { RichText(part.text) }
+                let now = session.renumbered(item.answer)
+                if let now {
+                    if !now.correct.isEmpty {
+                        Section("正解") { ForEach(now.correct, id: \.self) { MarkedText($0, symbol: "checkmark.circle.fill", color: .green) } }
+                    }
+                    if !now.notes.isEmpty { Section("解説") { RichText(now.notes.joined(separator: "\n")) } }
+                } else {
+                    ForEach(item.answer.solutions, id: \.self) { part in
+                        Section(part.title) { RichText(part.text) }
+                    }
                 }
                 if let mine = item.answer.mine {
                     Section {
-                        RichText(mine.text)
+                        if let now, !now.mine.isEmpty { RichText(now.mine.joined(separator: "\n")) } else { RichText(mine.text) }
                     } header: { Text("前回の自分の回答") } footer: {
-                        if !item.answer.status.isEmpty { Text("前回の結果: \(item.answer.status)") }
+                        if !item.answer.status.isEmpty { Text(item.answer.isWaiting ? "前回の回答は採点待ちです。" : "前回の結果: \(item.answer.status)") }
                     }
                 }
                 Section {} footer: {
@@ -458,8 +574,10 @@ struct QuizResultList: View {
             Section {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.headline)
-                    if let score = result.score { Text(score).font(.largeTitle.bold()).monospacedDigit() }
-                    if !result.message.isEmpty { Text(result.message).foregroundStyle(.secondary) }
+                    // 先生が採点するまでは0点と「不合格」になるので、点として見せない
+                    if result.isWaiting { Text("採点待ち").font(.largeTitle.bold()) }
+                    else if let score = result.score { Text(score).font(.largeTitle.bold()).monospacedDigit() }
+                    if !result.message.isEmpty, !result.isWaiting { Text(result.message).foregroundStyle(.secondary) }
                 }
                 ForEach(result.others, id: \.self) { LabeledContent($0.label, value: $0.value) }
             }
@@ -468,7 +586,7 @@ struct QuizResultList: View {
                     ForEach(result.questions) { question in
                         NavigationLink(value: question) {
                             LabeledContent {
-                                Text(question.points).monospacedDigit()
+                                Text(question.mark == "未" ? "採点待ち" : "\(question.points)点").monospacedDigit()
                             } label: {
                                 Label { Text("問 \(question.number)") } icon: { mark(question.mark) }
                             }
@@ -478,6 +596,7 @@ struct QuizResultList: View {
             }
         }
         .tightTop()
+        .headerProminence(.increased)
         .navigationTitle("結果")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -526,16 +645,27 @@ struct QuizAnswerView: View {
     var body: some View {
         List {
             if let answer {
-                Section {
-                    LabeledContent(answer.status.isEmpty ? "結果" : answer.status, value: question.points)
-                }
-                ForEach(answer.parts, id: \.self) { part in
-                    Section(part.title) {
-                        RichText(part.text)
-                        if part == answer.parts.first { media(answer) }
+                Section { status(answer) }
+                if let (text, list) = answer.choices {
+                    Section("問題") {
+                        if !text.isEmpty { RichText([TextRun(text: text, href: nil)]) }
+                        media(answer)
                     }
+                    Section("選択肢") { ForEach(list, id: \.self) { ChoiceRow(choice: $0) } }
+                } else {
+                    let asked = answer.asked
+                    if !asked.text.isEmpty || !answer.media.isEmpty {
+                        Section {
+                            if !asked.text.isEmpty { RichText(asked.text) }
+                            media(answer)
+                        } header: { Text("問題") } footer: { if !asked.limit.isEmpty { Text(asked.limit) } }
+                    }
+                    if let mine = answer.mine { Section("自分の回答") { RichText(mine.text) } }
                 }
-                if answer.parts.isEmpty { Section { media(answer) } }
+                if !answer.comment.isEmpty { Section("先生のコメント") { Text([TextRun(text: answer.comment, href: nil)].linked).textSelection(.enabled) } }
+                ForEach(answer.solutions.filter { answer.choices == nil || !$0.title.contains(/正解|正答/) }, id: \.self) { part in
+                    Section(part.title) { RichText(part.text) }
+                }
             } else if let error {
                 Text(error).foregroundStyle(.secondary)
             } else {
@@ -543,6 +673,7 @@ struct QuizAnswerView: View {
             }
         }
         .tightTop()
+        .headerProminence(.increased)
         .navigationTitle("問 \(question.number)")
         .navigationBarTitleDisplayMode(.inline)
         .opensWebClassLinks()
@@ -552,8 +683,38 @@ struct QuizAnswerView: View {
         }
     }
 
+    private func status(_ answer: QuizAnswer) -> some View {
+        LabeledContent {
+            if !answer.isWaiting, !question.points.isEmpty { Text("\(question.points)点").monospacedDigit() }
+        } label: {
+            if answer.isWaiting { MarkedText("採点待ち", symbol: "clock", color: .secondary) }
+            else if answer.isCorrect { MarkedText("正解", symbol: "checkmark.circle.fill", color: .green) }
+            else if answer.status.hasPrefix("不正解") { MarkedText("不正解", symbol: "xmark.circle.fill", color: .red) }
+            else if answer.status.hasPrefix("採点済み") { MarkedText("採点済み", symbol: "checkmark.circle.fill", color: .green) }
+            else { Text(answer.status.isEmpty ? "結果" : answer.status) }
+        }
+        .fontWeight(.semibold)
+    }
+
     private func media(_ answer: QuizAnswer) -> some View {
         ForEach(answer.media, id: \.self) { QuizMediaView(client: session.client, media: $0) }
+    }
+}
+
+/// 選んだものと正解がわかる、選択肢の1行
+private struct ChoiceRow: View {
+    let choice: QuizAnswer.Choice
+    /// この選択肢についての解説
+    var note = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            RichText(choice.text)
+            if choice.isCorrect { MarkedText(choice.isMine ? "正解、自分の回答" : "正解", symbol: "checkmark.circle.fill", color: .green).font(.subheadline) }
+            else if choice.isMine { MarkedText("自分の回答", symbol: "person.crop.circle", color: .secondary).font(.subheadline) }
+            if !note.isEmpty { RichText(note).font(.subheadline).foregroundStyle(.secondary) }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

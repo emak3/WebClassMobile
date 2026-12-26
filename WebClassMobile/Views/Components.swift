@@ -122,6 +122,40 @@ extension AppModel {
     }
 }
 
+extension CourseItem {
+    struct Mark {
+        let text, symbol: String
+        let color: Color
+        var spoken: String
+        init(_ text: String, _ symbol: String, _ color: Color, spoken: String? = nil) {
+            (self.text, self.symbol, self.color, self.spoken) = (text, symbol, color, spoken ?? text)
+        }
+    }
+
+    /// 提出の状態。課題の一覧とコースの画面で同じ書き方にする
+    var mark: Mark? {
+        if needsResubmission { return Mark("再提出が必要", "exclamationmark.triangle.fill", .red) }
+        switch status {
+        case .partial:
+            guard let grade else { return Mark("未回答の問題あり", "exclamationmark.circle.fill", .orange) }
+            return Mark("\(grade.total)問中\(grade.missing)問が未回答", "exclamationmark.circle.fill", .orange)
+        case .empty: return Mark(isReport ? "開いただけで未提出" : "開いただけで未回答", "circle.dashed", .secondary)
+        case .opened: return isMaterial ? nil : Mark("提出できたか要確認", "questionmark.circle", .secondary)
+        case .submitted:
+            let done = isReport ? "提出済み" : "回答済み"
+            guard let grade else {
+                let file = isReport ? reportFile : nil
+                return Mark(file ?? done, "checkmark.circle.fill", .green, spoken: file.map { "提出済み、\($0)" })
+            }
+            if grade.ungraded > 0 { return Mark(isReport ? "提出済み、採点待ち" : "全問回答済み、採点待ち", "checkmark.circle.fill", .green) }
+            if grade.isPerfect { return Mark("満点 \(grade.points)", "star.circle.fill", .green) }
+            if grade.passed == false { return Mark("不合格 \(grade.points)", "xmark.circle.fill", .orange) }
+            return Mark(grade.max > 0 ? "\(done) \(grade.points)" : done, "checkmark.circle.fill", .green)
+        case .pending, .unknown: return nil
+        }
+    }
+}
+
 /// 課題の1行。`showsDate` は日付ごとに分けた一覧では不要
 struct TaskRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -138,19 +172,9 @@ struct TaskRow: View {
                         if item.isUpcoming(), let start = item.start {
                             Text("\(start.jpDay)から受付").font(.subheadline).foregroundStyle(.secondary)
                         }
-                        if item.needsResubmission {
-                            MarkedText("再提出が必要", symbol: "exclamationmark.triangle.fill", color: .red)
-                            .font(.subheadline)
-                        } else if let file = item.reportFile, item.isDone {
-                            MarkedText(file, symbol: "checkmark.circle.fill", color: .green).font(.subheadline)
-                                .accessibilityElement(children: .ignore).accessibilityLabel("提出済み、\(file)")
-                        } else if item.isDone, !item.isReport {
-                            MarkedText("回答済み", symbol: "checkmark.circle.fill", color: .green).font(.subheadline)
-                        } else if item.status == .empty {
-                            MarkedText("開いただけで未提出", symbol: "circle.dashed", color: .secondary).font(.subheadline)
-                        } else if item.needsCheck {
-                            MarkedText("提出できたか要確認", symbol: "questionmark.circle", color: .secondary)
-                                .font(.subheadline)
+                        if let mark = item.mark {
+                            MarkedText(mark.text, symbol: mark.symbol, color: mark.color).font(.subheadline)
+                                .accessibilityElement(children: .ignore).accessibilityLabel(mark.spoken)
                         }
                     }
                 } detail: {
@@ -276,6 +300,15 @@ private struct ListMargin: ViewModifier {
     }
 }
 
+extension ShapeStyle where Self == Color {
+    /// 主ボタンの地の色。暗い画面でも、白い文字が読める濃さを保つ
+    static var prominent: Color {
+        Color(UIColor { traits in
+            (UIColor(named: "AccentColor") ?? .systemBlue).resolvedColor(with: traits.modifyingTraits { $0.userInterfaceStyle = .light })
+        })
+    }
+}
+
 extension View {
     /// 一覧の上下に置く切り替えやボタンを、一覧の左右の端にそろえる
     func listMargin() -> some View { modifier(ListMargin()) }
@@ -304,7 +337,7 @@ extension View {
                 Button(action: action) {
                     Group { if isBusy { ProgressView() } else { Text(title) } }.frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.glassProminent).tint(.prominent)
                 .controlSize(.extraLarge)
                 .disabled(isBusy || !isEnabled)
             }

@@ -50,6 +50,14 @@ struct QuizPage: Decodable {
     let hasNext: Bool
     let hasPrevious: Bool
     let canSave: Bool
+    /// 1問ごとに答え合わせをする一問一答。「次へ」は答え合わせの後に出る
+    let canCheck: Bool
+    /// 番号を選んで別の問題に移れる
+    let canJump: Bool
+    /// 一問一答の答え合わせ。回答欄はもうない
+    let review: Review?
+    /// 1問ごとに答え合わせをする形式か
+    var isDrill: Bool { canCheck || review != nil }
     /// 最後のボタンの名前。テストは「採点」、アンケートは「終了」など
     let gradeLabel: String
     let points: String
@@ -59,6 +67,19 @@ struct QuizPage: Decodable {
     let layout: [Part]
 
     struct Part: Decodable, Hashable { let text: String?; let field: String? }
+
+    struct Review: Decodable, Hashable {
+        struct Option: Decodable, Hashable { let text: String; let isMine, isCorrect: Bool; let note: String }
+        /// ○ × など、WebClass の表示のまま
+        let mark: String
+        let options: [Option]
+        /// 選択肢のない問題での自分の回答
+        let mine: [TextRun]
+        /// 選択肢と結び付けられない正解
+        let correct: String
+        let note: [TextRun]
+        let media: [QuizMedia]
+    }
 
     /// 回答欄と、その直前に書かれた説明文
     var rows: [(caption: String, field: QuizField)] {
@@ -99,8 +120,21 @@ struct QuizResult: Decodable, Hashable {
     let message: String
     let questions: [Question]
 
-    var score: String? { facts.first { $0.label == "得点" }?.value }
-    var others: [Fact] { facts.filter { $0.label != "得点" } }
+    var score: String? {
+        guard let value = facts.first(where: { $0.label == "得点" })?.value else { return nil }
+        guard let m = value.wholeMatch(of: /([\d.]+)\s*\/\s*([\d.]+)\s*点?/) else { return value }
+        return "\(m.1) / \(m.2)点"
+    }
+    /// 先生がまだ1問も採点していない
+    var isWaiting: Bool { !questions.isEmpty && questions.allSatisfy { $0.mark == "未" } }
+    var others: [Fact] {
+        facts.filter { $0.label != "得点" && !(isWaiting && $0.label == "得点率") }.map { fact in
+            // 00:14:03 のような長さは、時刻と見分けられる書き方にする
+            guard fact.label.contains("時間"), let time = fact.value.wholeMatch(of: /(\d+):(\d\d):(\d\d)/),
+                  let h = Int(time.1), let m = Int(time.2), let s = Int(time.3) else { return fact }
+            return Fact(label: fact.label, value: h > 0 ? "\(h)時間\(m)分" : m > 0 ? "\(m)分\(s)秒" : "\(s)秒")
+        }
+    }
 }
 
 struct QuizAnswer: Decodable, Hashable {
@@ -113,17 +147,78 @@ struct QuizAnswer: Decodable, Hashable {
     /// 問題文と選択肢
     var question: String { parts.first { $0.title == "問題" }?.plain ?? "" }
     /// WebClass が公開している正解と解説
-    var solutions: [Part] { parts.filter { $0.title.contains(/正解|正答|解答例|模範|解説/) } }
+    var solutions: [Part] {
+        parts.filter { part in
+            // 先生が採点する問題では、正解の欄に採点の状況やコメントが書かれる
+            part.title.contains(/正解|正答|解答例|模範|解説/) && !["採点済みです", "この問題は先生が採点します"].contains { part.plain.squeezed.hasPrefix($0) }
+        }
+    }
+    /// 先生が採点する問題で、正解の欄に書かれるコメント
+    var comment: String {
+        guard let part = parts.first(where: { $0.title.contains(/正解|正答/) }) else { return "" }
+        return part.plain.components(separatedBy: "【先生からのコメント】").dropFirst().joined().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    /// 問題文から、回答の形式と字数制限の行を分けたもの
+    var asked: (text: [TextRun], limit: String) {
+        let part = parts.first { $0.title == "問題" }
+        guard let part, part.text.allSatisfy({ $0.href == nil }) else { return (part?.text ?? [], "") }
+        var lines = part.plain.components(separatedBy: "\n"), limit = ""
+        while let last = lines.last?.trimmingCharacters(in: .whitespaces) {
+            if last.hasPrefix("字数制限") {
+                limit = last.matches(of: /(最小|最大)\s*([\d,]+)\s*文字/).map { "\($0.output.1)\($0.output.2)文字" }.joined(separator: "、")
+            } else if !last.isEmpty, last != "[記述式]" { break }
+            lines.removeLast()
+        }
+        return (lines.isEmpty ? [] : [TextRun(text: lines.joined(separator: "\n"), href: nil)], limit)
+    }
+
+    struct Choice: Hashable { let text: String; let isMine, isCorrect: Bool }
+
+    /// 番号のついた選択肢と、選んだもの、正解。どれか1行でも選択肢と合わなければ、元の文章のまま見せる
+    var choices: (question: String, list: [Choice])? {
+        guard let mine, parts.allSatisfy({ $0.text.allSatisfy { $0.href == nil } }) else { return nil }
+        func rows(_ text: String) -> [String] {
+            text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "・• ").union(.whitespaces)) }.filter { !$0.isEmpty }
+        }
+        var lines = question.components(separatedBy: "\n")
+        while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
+        let number = { (line: String) in line.trimmingCharacters(in: .whitespaces).firstMatch(of: /^(\d{1,2})[.．]\s*\S/).flatMap { Int($0.output.1) } }
+        let options = Array(lines.reversed().prefix { number($0) != nil }.reversed())
+        guard options.count > 1, options.compactMap(number) == Array(1...options.count) else { return nil }
+        let names = options.map { $0.trimmingCharacters(in: .whitespaces) }
+        let key = parts.first { $0.title.contains(/正解|正答/) }
+        let chosen = rows(mine.plain) == ["未解答"] ? [] : rows(mine.plain), correct = key.map { rows($0.plain) } ?? []
+        guard Set(names).count == names.count, (chosen + correct).allSatisfy(names.contains) else { return nil }
+        let text = lines.dropLast(options.count).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (text, names.map { Choice(text: $0, isMine: chosen.contains($0), isCorrect: correct.contains($0)) })
+    }
+
+    /// 選択肢の並びが受けるたびに変わっても、同じ問題とわかる文字
+    var identity: String {
+        guard let (text, list) = choices else { return question.squeezed }
+        return ([text] + list.map(\.text.unnumbered).sorted()).joined(separator: "|").squeezed
+    }
+
     /// 自分の前回の回答
     var mine: Part? { parts.first { $0.title.contains("回答") && !$0.title.contains(/正解|正答/) } }
     var isCorrect: Bool { status.hasPrefix("正解") }
+    var isWaiting: Bool { status.contains("採点されていません") }
     /// 答えとして見せられる内容があるか。正解が非公開でも、正解した自分の回答は答えになる
     var isDisclosed: Bool { !solutions.isEmpty || (isCorrect && mine != nil) }
 }
 
 extension QuizResultLink {
     /// 行に書かれた日時。並べて比べるために使う
+    var title: String? {
+        guard let m = day.wholeMatch(of: /\d{4}-(\d\d)-(\d\d) (\d\d):(\d\d):\d\d/), let month = Int(m.1), let date = Int(m.2), let hour = Int(m.3) else { return nil }
+        return "\(month)月\(date)日 \(hour):\(m.4)"
+    }
     var day: String { row.firstMatch(of: /\d{4}-\d\d-\d\d \d\d:\d\d:\d\d/).map { String($0.output) } ?? "" }
+}
+
+extension String {
+    /// 選択肢の先頭の番号を除いた文字
+    var unnumbered: String { trimmingCharacters(in: .whitespaces).replacing(/^\d{1,2}[.．]\s*/, with: "") }
 }
 
 private extension String {
@@ -133,6 +228,13 @@ private extension String {
 
 extension QuizAnswer.Part {
     var plain: String { text.map(\.text).joined() }
+}
+
+extension [QuizResultLink] {
+    /// WebClass の一覧の順番によらず、新しい順にする。日時が読めないものは元の順のまま
+    var newestFirst: [QuizResultLink] {
+        enumerated().sorted { ($1.element.day, $0.offset) < ($0.element.day, $1.offset) }.map(\.element)
+    }
 }
 
 /// 前回までの結果で公開された、1問分の答え
@@ -161,10 +263,14 @@ final class QuizSession: Identifiable {
         case failed(String)
         case unsupported
     }
-    enum Move { case next, previous, page(Int), save }
+    enum Move { case next, previous, page(Int), save, check }
 
     let item: CourseItem
-    let client = WebClassClient(isMain: false)
+    let client: WebClassClient
+    /// 「開始」を押した後の教材を、ほかの画面から引き継いだ
+    @ObservationIgnored private var isAdopted = false
+    /// レポートの提出画面の中で開いている。開閉はその画面が扱う
+    @ObservationIgnored let isEmbedded: Bool
     private(set) var phase = Phase.loading("問題を開いています")
     private(set) var note: [TextRun] = []
     private(set) var page: QuizPage?
@@ -200,13 +306,29 @@ final class QuizSession: Identifiable {
     @ObservationIgnored private var expiredPage: Int?
     var alert: String?
     private(set) var started = false
+    /// WebClass が開始前の説明を出さずに、問題を直接開いた。利用の記録はもう付いている
+    private(set) var skippedInfo = false
     private(set) var graded = false
     /// この画面で開いたページの、回答したかと字数の状態
     @ObservationIgnored private var visited: [Int: (answered: Bool, valid: Bool)] = [:]
     /// 利用者が自分で WebClass の画面に切り替えた
     private(set) var prefersWeb = false
 
-    init(item: CourseItem) { self.item = item }
+    init(item: CourseItem, client: WebClassClient? = nil) {
+        self.item = item
+        self.client = client ?? WebClassClient(isMain: false)
+        isEmbedded = client != nil
+    }
+
+    /// 始めた後の教材を引き継ぐ。`history` は始める前の結果で、読めていなければ nil
+    func adopt(history: [QuizResultLink]?) async {
+        isAdopted = true
+        started = true
+        self.history = (history ?? []).newestFirst
+        knowsHistory = history != nil
+        phase = .loading("問題を読み込んでいます")
+        do { show(try await client.startedQuiz()) } catch { fail(error) }
+    }
 
     /// この回に入力した文章。送信できなかったときに失わないようにする
     var typedText: String? {
@@ -214,6 +336,8 @@ final class QuizSession: Identifiable {
         if texts.isEmpty { return nil }
         return texts.count == 1 ? texts[0].value : texts.map { "問 \($0.key)\n\($0.value)" }.joined(separator: "\n\n")
     }
+    /// 今の問題に、まだ何も答えていない
+    var isBlank: Bool { page?.fields.contains { (answers[$0.name] ?? []).allSatisfy(\.isEmpty) } ?? false }
     private var pageTexts: [String] {
         (page?.fields ?? []).filter { $0.kind == .text }.compactMap { answers[$0.name]?.first }.filter { !$0.isEmpty }
     }
@@ -222,17 +346,23 @@ final class QuizSession: Identifiable {
     var isAnswering: Bool { phase == .question || phase == .web }
 
     func open() async {
+        guard !isAdopted else { return }
         phase = .loading("問題を開いています")
         do {
             // 教材を開く前に読む。採点の後に、新しい結果が増えたかを比べる
-            if item.execCount == 0 {
+            // 一覧の利用回数は古いことがあるので、0回でも結果を確かめる
+            if let id = item.contentsID,
+               let links = try? await client.quizResults(courseID: item.courseID, contentsID: id, reopens: true) {
+                history = links.newestFirst
                 knowsHistory = true
-            } else if let id = item.contentsID,
-                      let links = try? await client.quizResults(courseID: item.courseID, contentsID: id, reopens: true) {
-                history = links
+            } else if item.execCount == 0 {
+                // 一度も開いていない教材には、結果のページがないことがある
                 knowsHistory = true
             }
-            show(try await client.openQuiz(item))
+            let page = try await client.openQuiz(item)
+            // 説明がない教材でも、いきなり回答に入らずに一度止まる。制限時間が動いているときだけは、すぐに見せる
+            skippedInfo = page.state == "question" && page.limitLeft == nil
+            if skippedInfo { note = []; phase = .intro } else { show(page) }
             if phase == .intro, !history.isEmpty { readAnswers() }
         } catch { fail(error) }
     }
@@ -242,13 +372,20 @@ final class QuizSession: Identifiable {
         isReadingAnswers = true
         answersTask = Task {
             defer { isReadingAnswers = false }
-            for link in history.suffix(3).reversed() {
-                guard !Task.isCancelled, let result = try? await client.quizResult(link), !result.questions.isEmpty,
+            // 途中でやめた回には出た問題しか載らないので、新しい8回のうち問題の多い3回を読む
+            var runs: [(link: QuizResultLink, result: QuizResult)] = []
+            for link in history.prefix(8) {
+                guard !Task.isCancelled else { return }
+                if let result = try? await client.quizResult(link), !result.questions.isEmpty { runs.append((link, result)) }
+            }
+            let picked = runs.enumerated().sorted { ($1.element.result.questions.count, $0.offset) < ($0.element.result.questions.count, $1.offset) }.prefix(3)
+            for (link, result) in picked.map(\.element) {
+                guard !Task.isCancelled,
                       let answers = try? await client.quizAnswers(result.questions) else { continue }
                 if !answers.contains(where: { $0 == nil }) { oldAnswers[link.id] = Set(answers.compactMap { $0?.mine?.plain.squeezed }) }
                 for (question, answer) in zip(result.questions, answers) {
                     guard let answer, answer.isDisclosed || answer.mine != nil,
-                          !disclosed.contains(where: { $0.number == question.number && $0.answer.question == answer.question }) else { continue }
+                          !disclosed.contains(where: { $0.number == question.number && $0.answer.identity == answer.identity }) else { continue }
                     disclosed.append(DisclosedAnswer(number: question.number, answer: answer))
                 }
             }
@@ -266,11 +403,31 @@ final class QuizSession: Identifiable {
         let same = disclosed.filter { squeeze($0.answer.question).contains(note) }
         let exact = same.filter { item in
             let text = squeeze(item.answer.question)
-            return labels.allSatisfy { text.contains($0.replacing(/^\d+[.．]/, with: "")) }
+            return labels.allSatisfy { text.contains($0.unnumbered) }
         }
         let best = exact.isEmpty ? same : exact
-        if best.count == 1 { return (best[0], true) }
+        if Set(best.map(\.answer.identity)).count == 1 { return (best[0], true) }
         return best.first { $0.number == page.page }.map { ($0, false) }
+    }
+
+    /// 前回の答えを、今の選択肢の番号で言い直したもの。並びが変わる教材では、前回の番号のままだと別の選択肢を指してしまう
+    func renumbered(_ answer: QuizAnswer) -> (correct: [String], mine: [String], notes: [String])? {
+        guard let page, let list = answer.choices?.list else { return nil }
+        let now = Dictionary(page.fields.flatMap(\.options).map { ($0.label.unnumbered.squeezed, $0.label) }) { first, _ in first }
+        let labels = list.map { now[$0.text.unnumbered.squeezed] }
+        guard !labels.contains(nil), Set(labels).count == labels.count else { return nil }
+        func pick(_ isIn: (QuizAnswer.Choice) -> Bool) -> [String] {
+            zip(list, labels).compactMap { isIn($0) ? $1 : nil }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        }
+        // 「4. …」のように選択肢ごとに書かれた解説も、番号を付け替える
+        let lines = answer.solutions.filter { $0.title.contains("解説") }.flatMap { $0.plain.components(separatedBy: "\n") }.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        var notes: [String] = []
+        for line in lines {
+            guard let m = line.trimmingCharacters(in: .whitespaces).wholeMatch(of: /(\d{1,2})[.．]\s*(.+)/), let n = Int(m.1), labels.indices.contains(n - 1),
+                  let label = labels[n - 1], let mark = label.firstMatch(of: /^\d{1,2}[.．]/) else { notes = lines; break }
+            notes.append("\(mark.output) \(m.2)")
+        }
+        return (pick(\.isCorrect), pick(\.isMine), notes)
     }
 
     /// WebClass の「開始」を押す。利用回数が1回増える
@@ -282,7 +439,7 @@ final class QuizSession: Identifiable {
         }
         phase = .loading("問題を読み込んでいます")
         started = true
-        do { show(try await client.startQuiz()) } catch { fail(error) }
+        do { show(try await skippedInfo ? client.currentQuiz() : client.startQuiz()) } catch { fail(error) }
     }
 
     /// 今のページの回答を WebClass に保存して移動する
@@ -290,7 +447,7 @@ final class QuizSession: Identifiable {
         guard phase == .question else { return }
         remember()
         copying?.cancel()
-        phase = .loading("回答を保存しています")
+        phase = .loading({ if case .check = move { "答え合わせをしています" } else { "回答を保存しています" } }())
         do {
             let next = try await client.moveQuiz(move, answers: answers)
             if case .save = move, next.state == "closed" { phase = .saved } else { show(next) }
@@ -461,7 +618,7 @@ final class QuizSession: Identifiable {
         }
         let old = Dictionary(history.map { ($0.id, $0.row) }) { first, _ in first }
         latest = links.max { $0.day < $1.day }
-        for link in links.filter({ old[$0.id] != $0.row }) + links.filter({ old[$0.id] == $0.row }).suffix(3) {
+        for link in links.filter({ old[$0.id] != $0.row }) + links.filter({ old[$0.id] == $0.row }).newestFirst.prefix(3) {
             let isNew = old[link.id] != link.row
             let found = try? await client.quizResult(link)
             var arrived = isNew && !remains && !sentWithoutReply
@@ -482,7 +639,7 @@ final class QuizSession: Identifiable {
     // MARK: 内部処理
 
     private func remember() {
-        guard let page, page.state == "question", page.supported else { return }
+        guard let page, page.state == "question", page.supported, page.review == nil else { return }
         let filled = page.fields.allSatisfy { !(answers[$0.name] ?? []).allSatisfy(\.isEmpty) }
         written[page.page] = pageTexts.joined(separator: "\n")
         visited[page.page] = (filled, page.fields.allSatisfy { $0.isWithinLimit(answers[$0.name] ?? []) })

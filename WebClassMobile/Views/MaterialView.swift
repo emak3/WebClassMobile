@@ -83,6 +83,8 @@ struct MaterialView: View {
                 }
             }
         }
+        .tightTop()
+        .headerProminence(.increased)
     }
 
     private func load(start: Bool = false) async {

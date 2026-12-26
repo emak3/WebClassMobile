@@ -110,10 +110,17 @@ final class ReportSubmission: Identifiable {
     private(set) var previous: [ReportFile] = []
     /// 「開始」を押したか
     private(set) var started = false
+    /// WebClass が開始前の説明を出さずに、提出ページを直接開いた。利用の記録はもう付いている
+    private(set) var skippedInfo = false
+    @ObservationIgnored private var opened: ReportPage?
     /// 送信を始めたか。始めたら同じ画面から送り直さない
     private(set) var sent = false
 
     @ObservationIgnored let client = WebClassClient(isMain: false)
+
+    /// 選択や文章で答えるレポート。始めた後は、自習やテストと同じ画面で答える
+    private(set) var quiz: QuizSession?
+    @ObservationIgnored private var history: [QuizResultLink]?
 
     init(item: CourseItem) { self.item = item }
 
@@ -126,9 +133,30 @@ final class ReportSubmission: Identifiable {
     func open() async {
         phase = .loading(Self.opening)
         do {
-            let (page, files) = try await client.openReport(item)
+            var known: ReportCheck?
+            if item.execCount == 0 {
+                history = []
+            } else if let id = item.contentsID {
+                history = try? await client.quizResults(courseID: item.courseID, contentsID: id, reopens: true)
+                if history?.isEmpty == false { known = try? await client.report(courseID: item.courseID, contentsID: id) }
+                // 前回の結果にファイルの欄がなければ、ファイルを1つ出す形のレポートではない
+                if let known, known.state == .unclear, (known.files ?? []).isEmpty {
+                    quiz = QuizSession(item: item, client: client)
+                    return
+                }
+            }
+            let (page, files) = try await client.openReport(item, known: known)
             previous = files
-            show(page)
+            skippedInfo = page.state != "info"
+            opened = skippedInfo ? page : nil
+            if skippedInfo {
+                note = []
+                phase = .intro
+                // 制限時間が動いているときだけは、すぐに問題を見せる
+                if page.state == "unsupported", (try? await client.currentQuiz())?.limitLeft != nil { await start() }
+            } else {
+                show(page)
+            }
         } catch { fail(error) }
     }
 
@@ -137,7 +165,16 @@ final class ReportSubmission: Identifiable {
         guard phase == .intro else { return }
         phase = .loading("課題を読み込んでいます")
         started = true
-        do { show(try await client.startReport()) } catch { fail(error) }
+        do {
+            let page = if let opened { opened } else { try await client.startReport() }
+            if page.state == "unsupported" {
+                let quiz = QuizSession(item: item, client: client)
+                self.quiz = quiz
+                await quiz.adopt(history: history)
+            } else {
+                show(page)
+            }
+        } catch { fail(error) }
     }
 
     func send(_ file: PickedFile) async {

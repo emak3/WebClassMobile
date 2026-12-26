@@ -177,6 +177,15 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     /// 自分のレポートの回答ページを読み、提出したファイルがあるかを調べる。読むだけで、提出はしない
     func report(courseID: String, contentsID: String) async throws -> ReportCheck {
+        try await check(Scripts.report, courseID, ["courseID": courseID, "contentsID": contentsID])
+    }
+
+    /// 自習やテストの結果を1問ずつ読み、答え残しや点を調べる。読むだけで、教材は開かない
+    func quizCheck(courseID: String, contentsID: String, strict: Bool) async throws -> ReportCheck {
+        try await check(Scripts.quizCheck, courseID, ["courseID": courseID, "contentsID": contentsID, "strict": strict])
+    }
+
+    private func check(_ script: String, _ courseID: String, _ arguments: [String: Any]) async throws -> ReportCheck {
         try await serial {
             if self.openedCourse != courseID {
                 try await self.open(Site.course(courseID)) {
@@ -185,7 +194,7 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
                 self.openedCourse = courseID
             }
             do {
-                return try await self.decode(ReportCheck.self, Scripts.report, ["courseID": courseID, "contentsID": contentsID])
+                return try await self.decode(ReportCheck.self, script, arguments)
             } catch {
                 self.openedCourse = nil
                 throw error
@@ -196,11 +205,12 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
     // MARK: レポートの提出
 
     /// 提出ページの手前まで開く。「開始」は押さない。送信後と比べるため、先に今のファイルを読む
-    func openReport(_ item: CourseItem) async throws -> (ReportPage, [ReportFile]) {
+    func openReport(_ item: CourseItem, known: ReportCheck?) async throws -> (ReportPage, [ReportFile]) {
         guard item.isReport, let id = item.contentsID else { throw ClientError.unsupported }
         var files: [ReportFile] = []
         do {
-            files = try await report(courseID: item.courseID, contentsID: id).files ?? []
+            if let known { files = known.files ?? [] }
+            else { files = try await report(courseID: item.courseID, contentsID: id).files ?? [] }
         } catch let error as ClientError {
             throw error
         } catch {
@@ -298,6 +308,11 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    /// すでに始めた教材の、問題のページが揃うのを待つ
+    func startedQuiz() async throws -> QuizPage {
+        try await serial { try await self.waitForQuiz { $0.state == "question" } }
+    }
+
     func currentQuiz() async throws -> QuizPage {
         try await serial { try await self.decode(QuizPage.self, Scripts.quizPage) }
     }
@@ -311,6 +326,7 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
         case .next: ("nextPage", 0)
         case .previous: ("prevPage", 0)
         case .save: ("bookmarkAndClose", 0)
+        case .check: ("checkAnswer", 0)
         case .page(let number): ("setPage", number)
         }
         return try await serial { try await self.sendQuiz(command, number: number, answers: answers) { _ in true } }
@@ -473,12 +489,13 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
         let start, end: String?
         let status: SubmissionStatus
         let execCount: Int?
+        let score: String?
 
         func item(in course: Course) -> CourseItem {
             CourseItem(courseID: course.id, courseName: course.name, folder: folder, title: title,
                        category: category, href: href, isNew: isNew,
                        start: start.flatMap(Self.formatter.date), end: end.flatMap(Self.formatter.date),
-                       needsResubmission: needsResubmission, status: status, execCount: execCount)
+                       needsResubmission: needsResubmission, status: status, execCount: execCount, score: score)
         }
 
         private static let formatter: DateFormatter = {

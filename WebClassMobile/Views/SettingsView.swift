@@ -77,6 +77,7 @@ struct SettingsView: View {
                     Text("このアプリは非公式です。課題の一覧には漏れや誤りの可能性があります。大切な締切は WebClass でも確認してください。")
                 }
             }
+            .headerProminence(.increased)
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -23,10 +23,10 @@ struct CourseToolsView: View {
                 link("アクセスログ", "clock.arrow.circlepath", .accessLog)
             }
             Section("そのほか") {
-                web("出題分野ごとの成績", "course.php/\(course.id)/area-score")
-                web("テスト結果", "reslt_frame.php")
-                web("SCORM の成績一覧", "course.php/\(course.id)/#scorm-report")
-                web("学習カルテ", "course.php/\(course.id)/#carte")
+                web("出題分野ごとの成績", "chart.pie", "course.php/\(course.id)/area-score")
+                web("テスト結果", "checklist", "reslt_frame.php")
+                web("SCORM の成績一覧", "play.rectangle", "course.php/\(course.id)/#scorm-report")
+                web("学習カルテ", "person.text.rectangle", "course.php/\(course.id)/#carte")
             }
         }
         .headerProminence(.increased)
@@ -38,8 +38,11 @@ struct CourseToolsView: View {
     private func link(_ title: String, _ symbol: String, _ kind: CourseTool.Kind) -> some View {
         NavigationLink(value: CourseTool(course: course, kind: kind, title: title)) { Label(title, optical: symbol) }
     }
-    private func web(_ title: String, _ path: String) -> some View {
-        Button(title) { model.open(.tool(title, path, in: course)) }
+    /// WebClass のページを読み取って、シートで表示する
+    private func web(_ title: String, _ symbol: String, _ path: String) -> some View {
+        Button { model.open(.tool(title, path, in: course)) } label: {
+            Label { Text(title).foregroundStyle(Color.primary) } icon: { OpticalSymbol(symbol) }
+        }
     }
 }
 
@@ -87,6 +90,7 @@ struct Loaded<Value, Content: View>: View {
     var body: some View {
         List { if let value, !isEmpty(value) { content(value) } }
             .tightTop()
+            .headerProminence(.increased)
             .stateOverlay {
                 if let value {
                     if isEmpty(value) { ContentUnavailableView(empty, systemImage: "tray") }
@@ -125,12 +129,13 @@ private struct ScoresView: View {
                         RowLayout { Text(row.title).fontWeight(row.kind == "foot" ? .semibold : .regular) } detail: {
                             VStack(alignment: .trailing, spacing: 2) {
                                 Text(score(row.score)).monospacedDigit()
+                                    .foregroundStyle(row.score.contains(/\d/) && !row.score.contains("*") ? .primary : .secondary)
                                 if !row.average.isEmpty { Text("平均 \(row.average)").font(.subheadline).monospacedDigit().foregroundStyle(.secondary) }
                             }
                         }
                         .accessibilityElement(children: .combine)
                     }
-                } header: { Text(group.title) } footer: {
+                } header: { if !group.title.isEmpty { Text(group.title) } } footer: {
                     if index == groups(rows).count - 1 {
                         Text("得点は最大得点です。未採点は 0 点として合計しています。")
                     }
@@ -142,6 +147,7 @@ private struct ScoresView: View {
     private func groups(_ rows: [ScoreRow]) -> [(title: String, rows: [ScoreRow])] {
         rows.reduce(into: []) { result, row in
             if row.kind == "head" { result.append((row.title, [])) }
+            else if row.kind == "foot" { result.append(("", [row])) }
             else if result.isEmpty { result.append(("", [row])) }
             else { result[result.count - 1].rows.append(row) }
         }
@@ -160,41 +166,70 @@ private struct ScoresView: View {
 
 private struct ReportsView: View {
     let course: Course
-    @State private var file: Attachment?
 
     var body: some View {
         Loaded(empty: "提出したレポートはありません", isEmpty: \.isEmpty) { try await $0.submittedReports(course: course.id) } content: { reports in
-            ForEach(Array(reports.enumerated()), id: \.offset) { _, report in
-                Section {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(report.title).font(.headline)
-                        FactLine(["問\(report.question)", report.date])
-                    }
-                    ForEach(report.files) { file in button(file, "doc", "提出したファイル") }
-                    if !report.text.isEmpty { Text(report.text).textSelection(.enabled) }
-                    ForEach(report.returned) { file in button(file, "doc.badge.ellipsis", "添削されたファイル") }
-                    if !report.comment.isEmpty {
+            Section {
+                ForEach(Array(reports.enumerated()), id: \.offset) { _, report in
+                    NavigationLink { ReportView(course: course, report: report) } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("先生のコメント").font(.subheadline).foregroundStyle(.secondary)
-                            Text(report.comment).textSelection(.enabled)
+                            Text(report.title)
+                            Text(report.date).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                            report.mark.font(.subheadline)
+                            if !report.comment.isEmpty || !report.returned.isEmpty {
+                                MarkedText(report.comment.isEmpty ? "添削されたファイルあり" : "先生のコメントあり", symbol: "text.bubble", color: .secondary).font(.subheadline)
+                            }
                         }
+                        .accessibilityElement(children: .combine)
                     }
-                    LabeledContent("成績") { FactLine(report.result == "未" ? ["未採点"] : [report.result, "\(report.points)点"]) }
                 }
             }
         }
+    }
+}
+
+private extension SubmittedReport {
+    var mark: MarkedText {
+        switch result {
+        case "未", "": MarkedText("採点待ち", symbol: "clock", color: .secondary)
+        case "×": MarkedText("不合格 \(points)点", symbol: "xmark.circle.fill", color: .orange)
+        case "○", "〇": MarkedText("採点済み \(points)点", symbol: "checkmark.circle.fill", color: .green)
+        default: MarkedText("\(result) \(points)点", symbol: "checkmark.circle", color: .secondary)
+        }
+    }
+}
+
+/// 提出したレポート1件。先に採点とコメントを、その後に提出した内容を見せる
+private struct ReportView: View {
+    let course: Course
+    let report: SubmittedReport
+    @State private var file: Attachment?
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(report.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    FactLine(["問\(report.question)", report.date])
+                    report.mark
+                }
+            }
+            if !report.comment.isEmpty { Section("先生のコメント") { Text([TextRun(text: report.comment, href: nil)].linked).textSelection(.enabled) } }
+            if !report.returned.isEmpty { Section("添削されたファイル") { ForEach(report.returned, content: button) } }
+            if !report.files.isEmpty { Section("提出したファイル") { ForEach(report.files, content: button) } }
+            if !report.text.isEmpty { Section("提出した文章") { Text(report.text).textSelection(.enabled) } }
+        }
+        .tightTop()
+        .headerProminence(.increased)
+        .navigationTitle("提出したレポート")
+        .navigationSubtitle(course.shortName)
+        .navigationBarTitleDisplayMode(.inline)
+        .opensWebClassLinks()
         .sheet(item: $file) { FileSheet(file: $0, web: .tool("マイレポート", "course.php/\(course.id)/my-reports", in: course)) }
     }
 
-    private func button(_ target: Attachment, _ symbol: String, _ caption: String) -> some View {
-        Button { file = target } label: {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(target.name)
-                    Text(caption).font(.subheadline).foregroundStyle(.secondary)
-                }
-            } icon: { OpticalSymbol(symbol) }
-        }
+    private func button(_ target: Attachment) -> some View {
+        Button { file = target } label: { Label { Text(target.name).foregroundStyle(Color.primary) } icon: { OpticalSymbol("doc") } }
     }
 }
 
@@ -225,19 +260,33 @@ struct PlainPageContent: View {
             ForEach(Array(content.tables.enumerated()), id: \.offset) { _, table in
                 Section {
                     ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
-                                if !cell.isEmpty {
-                                    if index < table.head.count, !table.head[index].isEmpty {
-                                        LabeledContent(table.head[index], value: cell)
-                                    } else { Text(cell) }
-                                }
-                            }
-                        }
+                        PlainRow(head: table.head, cells: row)
                     }
                 }
             }
         }
+    }
+}
+
+/// 表の1行。最初の列を題名にし、残りの列は控えめに並べる
+private struct PlainRow: View {
+    let head: [String]
+    let cells: [String]
+
+    var body: some View {
+        let shown = cells.enumerated().filter { !$0.element.isEmpty }
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(shown, id: \.offset) { index, cell in
+                let name = index < head.count ? head[index] : ""
+                if name.isEmpty || index == shown.first?.offset && cell.contains(/\p{L}/) {
+                    Text(cell)
+                } else {
+                    RowLayout { Text(name).foregroundStyle(.secondary) } detail: { Text(cell).monospacedDigit().multilineTextAlignment(.trailing) }
+                        .font(.subheadline)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -260,7 +309,10 @@ private struct InfoView: View {
             if !info.teachers.isEmpty {
                 Section {
                     ForEach(info.teachers) { teacher in
-                        Button(teacher.name, systemImage: "envelope") { composes = ComposeRequest(course: course, to: [teacher]) }
+                        Button { composes = ComposeRequest(course: course, to: [teacher]) } label: {
+                            Label { Text(teacher.name).foregroundStyle(Color.primary) } icon: { OpticalSymbol("envelope") }
+                        }
+                        .accessibilityHint("メッセージを書きます")
                     }
                 } header: { Text("コースの先生") }
             }

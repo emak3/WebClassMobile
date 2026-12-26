@@ -46,7 +46,7 @@ struct GakumuView: View {
         } description: {
             Text(GakumuSite.isSet ? "WebClass とは別のユーザー ID とパスワードでログインします。" : "使うには、学務システムのアドレスを設定してください。")
         } actions: {
-            Button(GakumuSite.isSet ? "ログイン" : "アドレスを設定") { if GakumuSite.isSet { gakumu.showsLogin = true } else { setsAddress = true } }.buttonStyle(.glassProminent).controlSize(.large)
+            Button(GakumuSite.isSet ? "ログイン" : "アドレスを設定") { if GakumuSite.isSet { gakumu.showsLogin = true } else { setsAddress = true } }.buttonStyle(.glassProminent).tint(.prominent).controlSize(.large)
         }
         .background(Color(.systemGroupedBackground))
     }
@@ -196,7 +196,7 @@ struct GakumuFailure: View {
             ContentUnavailableView {
                 Label("ログインが必要です", systemImage: "person.crop.circle.badge.exclamationmark")
             } actions: {
-                Button("ログイン") { gakumu.showsLogin = true }.buttonStyle(.glassProminent)
+                Button("ログイン") { gakumu.showsLogin = true }.buttonStyle(.glassProminent).tint(.prominent)
             }
         } else {
             ContentUnavailableView {

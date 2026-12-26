@@ -117,13 +117,20 @@ private struct MessageRow: View {
     var body: some View {
         RowLayout {
             VStack(alignment: .leading, spacing: 2) {
-                if message.unread { MarkedText("未読", symbol: "circle.fill", color: .blue).font(.subheadline.weight(.semibold)) }
-                Text(message.subject.isEmpty ? "件名なし" : message.shortSubject).fontWeight(message.unread ? .semibold : .regular).lineLimit(2)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if message.unread {
+                        Image(systemName: "circle.fill").font(.caption2).foregroundStyle(.blue).accessibilityLabel("未読")
+                    }
+                    Text(message.subject.isEmpty ? "件名なし" : message.shortSubject).fontWeight(message.unread ? .semibold : .regular).lineLimit(2)
+                }
                 FactLine([message.person, message.course.shortCourseName])
-                if message.hasAttachment { MarkedText("添付あり", symbol: "paperclip", color: .secondary).font(.subheadline) }
             }
         } detail: {
-            Text(message.dateText.prefix { $0 != " " }).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if message.hasAttachment { Image(systemName: "paperclip").accessibilityLabel("添付あり") }
+                Text(message.dateText.prefix { $0 != " " }).monospacedDigit()
+            }
+            .font(.subheadline).foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
     }
@@ -144,14 +151,17 @@ struct MessageView: View {
     var body: some View {
         List {
             Section {
-                Text(document?.subject ?? route.message.subject).font(.title3.bold()).textSelection(.enabled).accessibilityAddTraits(.isHeader)
                 let from = document?.from ?? (route.box == .outbox ? "" : route.message.person)
-                if !from.isEmpty { LabeledContent("差出人", value: from) }
-                if let to = document?.to, !to.isEmpty { LabeledContent("宛先", value: to) }
-                if !route.message.course.isEmpty { LabeledContent("コース", value: route.message.course.shortCourseName) }
-                LabeledContent("日時", value: document?.date ?? route.message.date)
-            }
-            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(document?.subject ?? route.message.subject).font(.title3.bold()).textSelection(.enabled).accessibilityAddTraits(.isHeader)
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !from.isEmpty { fact("差出人", from) }
+                        if let to = document?.to, !to.isEmpty { fact("宛先", to) }
+                        if !route.message.course.isEmpty { fact("コース", route.message.course.shortCourseName) }
+                        fact("日時", document?.date ?? route.message.date)
+                    }
+                    .font(.subheadline)
+                }
                 if let document {
                     Text(document.body.linked).textSelection(.enabled)
                     ForEach(document.attachments) { file in
@@ -191,6 +201,14 @@ struct MessageView: View {
         .sheet(item: $attachment) { FileSheet(file: $0, web: web) }
         .opensWebClassLinks()
         .task { if document == nil { await load() } }
+    }
+
+    private func fact(_ name: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(name).foregroundStyle(.secondary)
+            Text(value).textSelection(.enabled)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func load() async {
@@ -257,6 +275,7 @@ struct ComposeView: View {
     private enum Phase { case editing, sending, sent, unknown }
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     let request: ComposeRequest
     let onSent: () -> Void
 
@@ -320,7 +339,7 @@ struct ComposeView: View {
             ContentUnavailableView {
                 Label { Text("送信しました") } icon: { OpticalSymbol("checkmark.circle.fill").foregroundStyle(.green) }
             } description: { Text("WebClass の送信済みに載ったことを確認しました。") } actions: {
-                Button("完了") { dismiss() }.buttonStyle(.glassProminent)
+                Button("完了") { dismiss() }.buttonStyle(.glassProminent).tint(.prominent)
             }
         case .unknown:
             ContentUnavailableView {
@@ -329,7 +348,7 @@ struct ComposeView: View {
                 Text("届いている場合もあります。送り直す前に、メッセージの「送信済み」を確認してください。")
             } actions: {
                 Button("本文をコピー") { UIPasteboard.general.string = text }
-                Button("閉じる") { dismiss() }.buttonStyle(.glassProminent)
+                Button("閉じる") { dismiss() }.buttonStyle(.glassProminent).tint(.prominent)
             }
         }
     }
@@ -354,7 +373,9 @@ struct ComposeView: View {
                         }
                     }
                 }
-                TextField("件名", text: $subject).focused($focus, equals: .subject)
+                LabeledContent("件名") {
+                    TextField("件名", text: $subject, prompt: Text("入力")).multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing).focused($focus, equals: .subject)
+                }
             } footer: {
                 if !isReply { Text("複数の人に送っても、ほかの宛先は相手に表示されません。") }
             }
@@ -371,6 +392,7 @@ struct ComposeView: View {
             }
         }
         .tightTop()
+        .headerProminence(.increased)
         .disabled(isReply && original == nil && problem == nil)
         .scrollDismissesKeyboard(.interactively)
         .startBar("送信", isEnabled: canSend) { focus = nil; asksToSend = true }
@@ -442,6 +464,7 @@ private struct RecipientPicker: View {
                 }
             }
         }
+        .headerProminence(.increased)
         .navigationTitle("宛先")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "名前かユーザ ID")

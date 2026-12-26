@@ -59,7 +59,7 @@ struct HomePage: Codable, Equatable {
 
 /// レポートの回答ページを読んだ結果
 struct ReportCheck: Codable {
-    enum State: String, Codable { case submitted, empty, unclear }
+    enum State: String, Codable { case submitted, partial, empty, unclear }
     let state: State
     let fileName: String?
     /// 自習やテストに答え、結果が残ったもの。後で開き直しても結果は消えない
@@ -69,6 +69,21 @@ struct ReportCheck: Codable {
     /// 確認したときの利用回数。変わっていれば読み直す
     var execCount: Int?
     var checkedAt: Date?
+    /// 確認したときの得点表の表示。先生が採点すると変わるので、読み直す合図にする
+    var score: String?
+    var grade: QuizGrade?
+}
+
+/// 自習やテストの結果を1問ずつ読んでまとめたもの
+struct QuizGrade: Codable, Hashable {
+    let got, max: Double
+    /// 答える必要のある問題の数と、そのうち答えていない数、採点されていない数
+    let total, missing, ungraded: Int
+    /// 合格点のない教材では nil
+    let passed: Bool?
+
+    var isPerfect: Bool { max > 0 && got >= max }
+    var points: String { "\(got.formatted()) / \(max.formatted())点" }
 }
 
 enum SubmissionStatus: String, Codable {
@@ -77,6 +92,8 @@ enum SubmissionStatus: String, Codable {
     case opened
     /// 開いただけで、ファイルを提出していないことを回答ページで確かめたもの
     case empty
+    /// 答えていない問題が残っているもの
+    case partial
 
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer().decode(String.self)
@@ -100,11 +117,16 @@ struct CourseItem: Codable, Hashable, Identifiable {
     var execCount: Int?
     /// 回答ページで確かめた提出ファイルの名前。問題に答えたものは「回答済み」
     var reportFile: String?
+    /// WebClass の得点表の表示
+    var score: String?
+    var grade: QuizGrade?
 
     var contentsID: String? {
         URLComponents(string: href)?.queryItems?.first { $0.name == "set_contents_id" }?.value
     }
     var isReport: Bool { category.contains("レポート") }
+    /// 結果を1問ずつ読んで、答えたかどうかを確かめられるもの
+    var hasResults: Bool { ["テスト", "自習", "一問一答", "試験"].contains { category.contains($0) } }
     /// アプリの問題の画面で開くもの
     var opensQuiz: Bool {
         canOpen && !isMaterial && !isReport && !isUpcoming() && !["掲示板", "会議", "チャット", "Wiki"].contains { category.contains($0) }
@@ -118,9 +140,8 @@ struct CourseItem: Codable, Hashable, Identifiable {
     var isTask: Bool { !isMaterial && !category.contains("掲示板") && (end != nil || status == .pending) }
     /// WebClass 側にリンクがない教材(公開期間外など)は開けない
     var canOpen: Bool { !href.isEmpty }
-    /// 提出したかどうかを本人に確かめてもらう必要があるもの
-    var needsCheck: Bool { status == .opened && !needsResubmission && !isMaterial }
-    var isDone: Bool { status == .submitted && !needsResubmission }
+    /// 答え残しがあるものは、締切まで未提出として残す。締切後は出した分が提出になる
+    var isDone: Bool { (status == .submitted || status == .partial && isOverdue()) && !needsResubmission }
 
     func isOverdue(now: Date = .now) -> Bool { (end ?? .distantFuture) < now }
     func isUpcoming(now: Date = .now) -> Bool { (start ?? .distantPast) > now }
@@ -163,13 +184,22 @@ struct Snapshot: Codable {
     mutating func applyReports() {
         for (course, page) in pages {
             for (index, item) in page.items.enumerated() {
-                guard item.status != .submitted || item.reportFile != nil,
-                      let id = item.contentsID, let check = reports?[id],
-                      check.isAnswered || check.execCount == item.execCount,
+                guard let id = item.contentsID, let check = reports?[id],
+                      // 結果は1問ずつ読んだので、点だけで提出済みとしたものより優先する
+                      item.status != .submitted || item.reportFile != nil || check.grade != nil,
+                      // 開き直しただけでは結果は消えないので、読み直すまで前の判定を使う
+                      check.isAnswered || check.grade != nil && check.state == .submitted || check.execCount == item.execCount,
                       item.status != .pending || check.state == .submitted else { continue }
                 var next = item
+                if let grade = check.grade {
+                    next.grade = grade
+                    next.reportFile = nil
+                    next.status = switch check.state { case .submitted: .submitted; case .partial: .partial; case .empty: .empty; case .unclear: item.status }
+                    pages[course]?.items[index] = next
+                    continue
+                }
                 next.reportFile = check.state == .submitted ? check.fileName ?? "ファイル" : nil
-                next.status = switch check.state { case .submitted: .submitted; case .empty: .empty; case .unclear: .opened }
+                next.status = switch check.state { case .submitted: .submitted; case .empty: .empty; case .partial: .partial; case .unclear: .opened }
                 pages[course]?.items[index] = next
             }
         }

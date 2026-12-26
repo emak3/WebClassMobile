@@ -10,6 +10,8 @@ struct TasksView: View {
 
     /// ほかの画面の一覧と同じ左右の余白。システムは幅の広い iPhone で 20pt を使う
     @State private var margin: CGFloat = 16
+    /// 横のスクロールで見えている区分
+    @State private var shown: Filter?
     /// 先頭より下までスクロールしてある区分
     @State private var scrolled: Set<Filter> = []
 
@@ -32,13 +34,17 @@ struct TasksView: View {
             .scrollIndicators(.hidden)
             // 横のスクロールがあると上の帯が常に出るので、ほかの画面と同じく、行が下に入ったときだけ出す
             .scrollEdgeEffectHidden(!scrolled.contains(filter), for: .top)
-            .scrollPosition(id: Binding(get: { filter }, set: { if let page = $0 { filter = page } }))
+            .scrollPosition(id: $shown)
+            // 前回選んだ区分を復元したときも、その一覧から見せる
+            .onAppear { shown = filter }
+            .onChange(of: filter) { _, page in if shown != page { withAnimation { shown = page } } }
+            .onChange(of: shown) { _, page in if let page { filter = page } }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { margin = $0 >= 414 ? 20 : 16 }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("課題")
             .toolbarTitleDisplayMode(.inlineLarge)
             .safeAreaBar(edge: .top) {
-                Picker("表示する課題", selection: $filter.animation()) {
+                Picker("表示する課題", selection: $filter) {
                     ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)

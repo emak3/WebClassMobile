@@ -71,6 +71,19 @@ final class AppModel {
         }
     }
 
+    /// 結果を1問ずつ読んで確かめる自習やテスト。締切が過ぎたものも、変わりがない限り一度だけ読む
+    private var quizTargets: [CourseItem] {
+        tasks.filter { item in
+            guard item.hasResults, item.end != nil, !item.isUpcoming(), item.status != .pending, (item.execCount ?? 1) > 0,
+                  let id = item.contentsID else { return false }
+            guard let check = snapshot?.reports?[id], check.execCount == item.execCount, item.score == nil || check.score == item.score,
+                  check.grade != nil || check.state == .unclear else { return true }
+            // 採点待ちのものと読み取れなかったものは、一日おいて見直す
+            guard check.state == .unclear || (check.grade?.ungraded ?? 0) > 0, !item.isOverdue() else { return false }
+            return (check.checkedAt ?? .distantPast).timeIntervalSinceNow < -86_400
+        }
+    }
+
     // MARK: 起動とログイン
 
     func start() async {
@@ -103,7 +116,7 @@ final class AppModel {
         let hasMissing = home?.allCourses.contains { snapshot?.pages[$0.id] == nil } ?? false
         let targets = reportTargets
         if isStale || hasMissing || targets.contains(where: { $0.execCount == nil }) { startSync() }
-        else if !targets.isEmpty { startSync(coursesToo: false) }
+        else if !targets.isEmpty || !quizTargets.isEmpty { startSync(coursesToo: false) }
     }
 
     func loginSucceeded() {
@@ -225,7 +238,7 @@ final class AppModel {
                 if failed < courses.count { snapshot?.lastFullSync = .now }
                 save()
             }
-            await checkReports(reportTargets, generation: current)
+            await checkReports(reportTargets + quizTargets, generation: current)
             guard current == generation else { return }
             syncProgress = nil
             save()
@@ -240,10 +253,10 @@ final class AppModel {
     /// 回答ページを一つずつ間隔を空けて読む。読めなかったものは「要確認」のまま残す
     private func checkReports(_ items: [CourseItem], generation current: Int) async {
         guard !items.isEmpty else { return }
-        syncMessage = "レポートの提出を確認しています"
+        syncMessage = "提出の状態を確認しています"
         syncProgress = 0
         var failures = 0
-        for (index, item) in items.sorted(by: { $0.courseID < $1.courseID }).enumerated() {
+        for (index, item) in items.sorted(by: { ($0.isOverdue() ? 1 : 0, $0.courseID) < ($1.isOverdue() ? 1 : 0, $1.courseID) }).enumerated() {
             await checkReport(item, generation: current) ? (failures = 0) : (failures += 1)
             guard current == generation, failures < 3 else { return }
             syncProgress = Double(index + 1) / Double(items.count)
@@ -255,7 +268,14 @@ final class AppModel {
     @discardableResult
     private func checkReport(_ item: CourseItem, generation current: Int) async -> Bool {
         guard let id = item.contentsID,
-              let check = try? await client.report(courseID: item.courseID, contentsID: id), current == generation else { return false }
+              var check = try? await item.hasResults ? client.quizCheck(courseID: item.courseID, contentsID: id, strict: false)
+                : client.report(courseID: item.courseID, contentsID: id), current == generation else { return false }
+        // 問題が複数あるレポートや文章で答えるレポートは、ファイルだけではわからない
+        if item.isReport, check.state == .unclear,
+           let detail = try? await client.quizCheck(courseID: item.courseID, contentsID: id, strict: true) {
+            guard current == generation else { return false }
+            check = detail
+        }
         return record(check, for: item)
     }
 
@@ -264,6 +284,7 @@ final class AppModel {
         var check = result
         check.files = nil
         check.execCount = item.execCount
+        check.score = item.score
         check.checkedAt = .now
         // 読み出しと書き込みが重ならないよう、写しを直してから戻す
         guard var next = snapshot else { return false }
@@ -318,12 +339,18 @@ final class AppModel {
     }
 
     func quizOpened(_ quiz: QuizSession) async {
-        await client.beginInteractive()
+        if !quiz.isEmbedded { await client.beginInteractive() }
         await quiz.open()
     }
 
     func quizClosed(_ closed: QuizSession) {
+        guard !closed.isEmbedded else { return }
         client.endInteractive()
+        finishQuiz(closed)
+    }
+
+    /// 閉じた後に、提出の状態を読み直す
+    private func finishQuiz(_ closed: QuizSession) {
         if opensWebAfterSubmission {
             opensWebAfterSubmission = false
             open(.item(closed.item))
@@ -331,7 +358,10 @@ final class AppModel {
             Task {
                 await refreshCourse(course)
                 let id = closed.item.contentsID
-                guard closed.graded, let item = snapshot?.pages[course.id]?.items.first(where: { $0.contentsID == id }) else { return }
+                guard let item = snapshot?.pages[course.id]?.items.first(where: { $0.contentsID == id }) else { return }
+                if item.hasResults || item.isReport, await checkReport(item, generation: generation), let id,
+                   !closed.graded || snapshot?.reports?[id]?.grade != nil { return }
+                guard closed.graded else { return }
                 _ = record(ReportCheck(state: .submitted, fileName: ReportCheck.answered), for: item)
             }
         }
@@ -346,6 +376,7 @@ final class AppModel {
     func submissionClosed(_ closed: ReportSubmission) {
         client.endInteractive()
         PickedFile.removeAll()
+        if let quiz = closed.quiz { return finishQuiz(quiz) }
         if opensWebAfterSubmission {
             opensWebAfterSubmission = false
             open(.item(closed.item))

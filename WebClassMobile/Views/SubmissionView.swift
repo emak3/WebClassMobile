@@ -20,6 +20,14 @@ struct SubmissionView: View {
     private var hasDraft: Bool { file != nil && !submission.sent }
 
     var body: some View {
+        ZStack {
+            if let quiz = submission.quiz { QuizView(session: quiz) } else { filing }
+        }
+        .task { await model.submissionOpened(submission) }
+        .onDisappear { model.submissionClosed(submission) }
+    }
+
+    private var filing: some View {
         NavigationStack {
             content
                 .navigationTitle("レポートの提出")
@@ -39,8 +47,6 @@ struct SubmissionView: View {
         .interactiveDismissDisabled(hasDraft || submission.isBusy)
         .fileImporter(isPresented: $picksFile, allowedContentTypes: contentTypes) { pick($0) }
         .quickLookPreview($preview)
-        .task { await model.submissionOpened(submission) }
-        .onDisappear { model.submissionClosed(submission) }
     }
 
     @ViewBuilder private var content: some View {
@@ -67,14 +73,14 @@ struct SubmissionView: View {
             } description: {
                 Text("\(message)\nファイルは送っていません。")
             } actions: {
-                Button("もう一度試す") { Task { await submission.open() } }.buttonStyle(.glassProminent)
+                Button("もう一度試す") { Task { await submission.open() } }.buttonStyle(.glassProminent).tint(.prominent)
                 Button("WebClass のページを表示") { model.openInWebClass() }
             }
         case .unsupported:
             ContentUnavailableView {
                 Label("アプリでは提出できません", systemImage: "doc.questionmark")
             } description: {
-                Text("文章での回答や複数の設問など、アプリが対応していない形の課題です。WebClass のページで提出してください。")
+                Text("受付が終わっているか、アプリが対応していない形の課題です。WebClass のページで確認してください。")
             } actions: {
                 Button("WebClass のページを表示") { model.openInWebClass() }
             }
@@ -92,10 +98,12 @@ struct SubmissionView: View {
                 Section {
                     if submission.note.isEmpty { Text("説明はありません。").foregroundStyle(.secondary) }
                     else { RichText(submission.note) }
-                } header: { Text("WebClass の説明") } footer: { Text("始めると、WebClass に利用した記録が残ります。") }
+                } header: { Text("WebClass の説明") } footer: { Text(submission.skippedInfo ? "WebClass に開始画面がない課題です。開いた時点で、利用した記録が残っています。"
+                         : "始めると、WebClass に利用した記録が残ります。") }
             }
         }
         .tightTop()
+        .headerProminence(.increased)
         .startBar("課題を開始", isEnabled: !submission.isBusy) { Task { await submission.start() } }
     }
 
@@ -153,15 +161,17 @@ struct SubmissionView: View {
                         MarkedText(pickError, symbol: "exclamationmark.triangle.fill", color: .red).font(.subheadline)
                     }
                 } header: { Text("提出するファイル") } footer: { Text(page.tips.joined(separator: "\n")) }
-
-                Section {
-                    Button("提出内容を確認") { showsReview = true }
-                        .disabled(file.map { $0.problem(for: page) != nil } ?? true)
-                }
             }
         }
         .tightTop()
+        .headerProminence(.increased)
         .opensWebClassLinks()
+        .startBar("提出内容を確認", isEnabled: isReady) { showsReview = true }
+    }
+
+    private var isReady: Bool {
+        guard let file, let page = submission.page else { return false }
+        return file.problem(for: page) == nil
     }
 
     private var contentTypes: [UTType] {
@@ -203,6 +213,7 @@ struct SubmissionView: View {
             }
         }
         .tightTop()
+        .headerProminence(.increased)
         .navigationTitle("提出内容の確認")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaBar(edge: .bottom) {
@@ -211,7 +222,7 @@ struct SubmissionView: View {
                 showsReview = false
                 Task { await submission.send(file) }
             } label: { Text("提出する").frame(maxWidth: .infinity) }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.glassProminent).tint(.prominent)
                 .controlSize(.extraLarge)
                 .frame(maxWidth: 480)
                 .listMargin()
@@ -228,10 +239,10 @@ struct SubmissionView: View {
             Text(message)
         } actions: {
             if recheck {
-                Button("もう一度確認") { Task { await submission.confirm() } }.buttonStyle(.glassProminent)
+                Button("もう一度確認") { Task { await submission.confirm() } }.buttonStyle(.glassProminent).tint(.prominent)
                 Button("WebClass のページを表示") { model.openInWebClass() }
             } else {
-                Button("完了") { dismiss() }.buttonStyle(.glassProminent)
+                Button("完了") { dismiss() }.buttonStyle(.glassProminent).tint(.prominent)
             }
         }
     }

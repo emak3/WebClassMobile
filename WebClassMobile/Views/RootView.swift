@@ -91,7 +91,7 @@ struct WelcomeView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 12) {
                 Button { model.showsLogin = true } label: { Text("ログイン").frame(maxWidth: .infinity) }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.glassProminent).tint(.prominent)
                 Button { model.enterDemo() } label: { Text("サンプルを見る").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderless)
             }

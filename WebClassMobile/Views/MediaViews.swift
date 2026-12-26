@@ -371,7 +371,7 @@ struct PlayerView: View {
                 ContentUnavailableView {
                     Label("教材が終わりました", systemImage: "checkmark.circle")
                 } description: { Text("学習の記録は、WebClass の成績で確認できます。") } actions: {
-                    Button("完了") { close() }.buttonStyle(.glassProminent)
+                    Button("完了") { close() }.buttonStyle(.glassProminent).tint(.prominent)
                 }
             } else {
                 FocusedPage(view: client.liveView, isFocused: !showsAll, isWindow: client.playsInWindow).id(ObjectIdentifier(playing ?? client.liveView))

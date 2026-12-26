@@ -17,6 +17,16 @@ enum Scripts {
     };
     """
 
+    /// ログインが切れていても、WebClass は正常な応答で、ログインへ移るだけの空のページを返す
+    private static let document = """
+    const documentOf = async r => {
+      const text = await r.text();
+      if (text.length < 4000 && /location\\.(href|replace)[^\\n]*login\\.php/.test(text)) throw new Error('signed out');
+      return new DOMParser().parseFromString(text, 'text/html');
+    };
+
+    """
+
     static let probe = """
     return JSON.stringify({
       stale: !!window.__wcmStale,
@@ -145,7 +155,7 @@ enum Scripts {
         title, category: tx(row.querySelector('.cl-contentsList_categoryLabel')),
         href: link ? norm(link.getAttribute('href')) : '',
         isNew: !!row.querySelector('.cl-contentsList_new'),
-        start, end, needsResubmission: again, status,
+        start, end, needsResubmission: again, status, score: score === undefined ? null : score,
         execCount: row.dataset.execCount === undefined ? null : Number(row.dataset.execCount)
       });
     }
@@ -161,12 +171,12 @@ enum Scripts {
     """
 
     /// arguments: courseID, contentsID。レポートの回答ページを読み、提出したファイルがあるかを調べる。ファイルは開かない
-    static let report = """
+    static let report = document + """
     const wait = ms => new Promise(done => setTimeout(done, ms));
     const page = async path => {
       const r = await fetch(path, { credentials: 'same-origin' });
       if (!r.ok || !r.url.includes(contentsID)) throw new Error('unexpected page');
-      return new DOMParser().parseFromString(await r.text(), 'text/html');
+      return documentOf(r);
     };
     const answer = (state, files) => JSON.stringify({ state, files, fileName: (files.find(f => f.id) || {}).name || null });
     const list = await page('/webclass/course.php/' + courseID + '/contents/' + contentsID + '/results');
@@ -189,6 +199,79 @@ enum Scripts {
     if (!clear) return answer('unclear', files);
     if (files.every(f => f.id)) return answer('submitted', files);
     return answer(files.some(f => f.id) ? 'unclear' : 'empty', files);
+    """
+
+    /// arguments: courseID, contentsID, strict。結果を1問ずつ読み、答え残し、採点待ち、点を調べる。
+    /// strict なら、回によって判定が違うときは決めつけない
+    static let quizCheck = common + document + """
+    const wait = ms => new Promise(done => setTimeout(done, ms));
+    const page = async path => {
+      const r = await fetch(path, { credentials: 'same-origin' });
+      if (!r.ok || !r.url.includes('/webclass/') || /login\\.php/.test(r.url)) throw new Error('unexpected page');
+      return documentOf(r);
+    };
+    // 答えていれば true、「未解答」なら false、読み取れなければ null
+    const answered = async href => {
+      const box = (await page(href)).querySelector('[data-role=content]');
+      const head = box && [...box.querySelectorAll('h3')].find(h => /回答|解答/.test(tx(h)) && !/正解|正答|解説/.test(tx(h)));
+      if (!head) return null;
+      let text = '', media = false;
+      for (let n = head.nextSibling; n && n.nodeName !== 'H3'; n = n.nextSibling) {
+        text += n.textContent;
+        if (n.nodeType !== 1) continue;
+        const all = [n, ...n.querySelectorAll('*')];
+        for (const a of all.filter(e => e.matches('a[href*="file_down.php"][href*="target_type=report"]'))) {
+          if (!new URL(a.getAttribute('href'), location.href).searchParams.has('file')) return false;
+          media = true;
+        }
+        if (all.some(e => e.matches('img, audio, video, embed'))) media = true;
+      }
+      text = text.replace(/\\s+/g, '');
+      return media || !(text === '' || /^([(（]?\\d*[)）.．:：]?未[解回]答)+$/.test(text));
+    };
+    const list = await page('/webclass/course.php/' + courseID + '/contents/' + contentsID + '/results');
+    const runs = [...list.querySelectorAll('a[href*="mbl.php/question_results"]')].map(a => {
+      const row = a.closest('tr'), cell = i => row && row.cells[i] ? tx(row.cells[i]) : '';
+      return { href: a.getAttribute('href'), date: tx(a), mark: cell(2), point: Number(cell(3)) || 0 };
+    }).sort((a, b) => b.point - a.point || (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    const none = JSON.stringify({ state: 'unclear', fileName: null });
+    if (!runs.length || strict && runs.length > 5) return none;
+    for (const run of runs.slice(0, 5)) {
+      await wait(300);
+      const box = (await page(run.href)).querySelector('[data-role=content]');
+      run.all = [...(box ? box.querySelectorAll('a[href*="question_results/answer"]') : [])].map(a => {
+        const m = tx(a).match(/^\\d+\\.\\s*\\(\\s*(.*?)\\s*\\)\\s*得点:\\s*([\\d.-]+)\\s*\\/\\s*配点:\\s*([\\d.-]+)/);
+        return m && { href: a.getAttribute('href'), mark: m[1], got: Number(m[2]) || 0, max: Number(m[3]) || 0 };
+      });
+    }
+    const read = runs.filter(r => r.all && r.all.length && r.all.every(q => q));
+    if (!read.length) return none;
+    // 途中でやめた回は、出た問題までしか載らない
+    const most = Math.max(...read.map(r => r.all.length));
+    let best = null;
+    const states = new Set();
+    for (const run of read) {
+      // 配点のある教材では、0点の問題(自由な感想など)は答えなくてもよい
+      const scored = run.all.some(q => q.max > 0);
+      const need = run.all.filter(q => !scored || q.max > 0);
+      let missing = most - run.all.length, unread = 0;
+      const doubtful = need.filter(q => q.mark !== '○' && !(q.got > 0));
+      for (let i = 0; i < doubtful.length; i += 4) {
+        await wait(300);
+        for (const a of await Promise.all(doubtful.slice(i, i + 4).map(q => answered(q.href)))) {
+          if (a === null) unread++; else if (!a) missing++;
+        }
+      }
+      const total = need.length + most - run.all.length;
+      const state = missing >= total ? 'empty' : missing ? 'partial' : unread ? 'unclear' : 'submitted';
+      states.add(state);
+      const sum = key => Math.round(need.reduce((s, q) => s + q[key], 0) * 100) / 100;
+      const grade = { got: sum('got'), max: sum('max'), total, missing, ungraded: need.filter(q => q.mark === '未').length,
+                      passed: run.mark === '合' ? true : run.mark === '否' ? false : null };
+      if (!best || missing < best.grade.missing) best = { state, fileName: null, grade };
+      if (!strict && state === 'submitted') break;
+    }
+    return strict && states.size > 1 ? none : JSON.stringify(best);
     """
 
     /// レポートの提出ページを読む。ファイルを1つ出すだけの形でなければ unsupported とする
@@ -283,7 +366,7 @@ enum Scripts {
     static let quizPage = common + rich + answerFrame + media + EmbedScripts.findPlayer + """
     const result = o => JSON.stringify(Object.assign({
       state: '', note: [], canStart: false, ready: true, supported: true, page: 0, pages: [], hasNext: false,
-      hasPrevious: false, canSave: false, gradeLabel: '', points: '', media: [], fields: [], layout: [], reason: '', limitLeft: null, deadlineLeft: null }, o));
+      canCheck: false, canJump: false, review: null, hasPrevious: false, canSave: false, gradeLabel: '', points: '', media: [], fields: [], layout: [], reason: '', limitLeft: null, deadlineLeft: null }, o));
     if (!answerDoc) {
       if (findPlayer()) return result({ state: 'player' });
       for (const d of frames) {
@@ -369,12 +452,48 @@ enum Scripts {
         fields.push({ name: e.name, kind: 'select', values: [e.value], minLength: null, maxLength: null, multiline: false,
           options: [...e.options].map(o => ({ value: o.value, label: tx(o) })) });
       } else if (e.type === 'textarea' || e.type === 'text') {
-        const limit = k => Number(e.dataset[k]) > 0 ? Number(e.dataset[k]) : null;
-        fields.push({ name: e.name, kind: 'text', options: [], values: [e.value], minLength: limit('minLength'), maxLength: limit('maxLength'), multiline: e.type === 'textarea' });
+        // 字数制限。属性にないときは、欄の近くの「字数制限 : 最小 100 文字, 最大 20000 文字」から読む
+        const written = word => {
+          for (let n = e.parentElement; n && inputs(n).length === 1; n = n.parentElement) {
+            const m = tx(n).match(new RegExp('字数制限[^。]*?' + word + '\\\\s*([\\\\d,]+)\\\\s*文字'));
+            if (m) return Number(m[1].replace(/,/g, '')) || null;
+            if (n === form) break;
+          }
+          return null;
+        };
+        const limit = (k, word) => Number(e.dataset[k]) > 0 ? Number(e.dataset[k]) : written(word);
+        fields.push({ name: e.name, kind: 'text', options: [], values: [e.value], minLength: limit('minLength', '最小'), maxLength: limit('maxLength', '最大'), multiline: e.type === 'textarea' });
       } else no('対応していない回答欄がある(' + e.type + ')');
     }
+    // 一問一答で「解答チェック」を押した後のページ。正誤と選んだ答えが載り、正解と解説は隣の枠に入る
+    const verdict = form.querySelector('#ViewTitle'), idOf = u => new URL(u, answerDoc.location.href).searchParams.get('text_id');
+    let review = null, reviewReady = true;
+    if (!fields.length && verdict && /結果/.test(tx(verdict))) {
+      const d = frames.find(d => /reslt_description/.test(d.location.pathname) && d.readyState === 'complete'
+        && idOf(d.location.href) && (!form.question_url || idOf(d.location.href) === idOf(form.question_url.value)));
+      reviewReady = !!d;
+      const blocks = d ? [...d.querySelectorAll('.section1')] : [], key = blocks.find(b => /^正解は/.test(tx(b)));
+      const right = (key ? tx(key) : '').replace(/^正解は\\s*|\\s*です。?$/g, '').split(/\\s*[,、]\\s*/);
+      const about = blocks.filter(b => b !== key && tx(b));
+      const rowsOf = b => [...b.querySelectorAll('.seloptions tr')].map(r => ({
+        no: tx(r.querySelector('.prefix')).replace(/[.．]$/, ''), text: tx(r.querySelector('[class^=option-label]')), mine: !!tx(r.querySelector('.userSelect')) }));
+      const mineBox = form.querySelector('.section1'), options = mineBox ? rowsOf(mineBox) : [];
+      // 選択肢ごとの解説は、番号で選択肢と組にする
+      const notes = about.length === 1 ? rowsOf(about[0]) : [], paired = options.length > 0 && notes.length === options.length;
+      const known = options.length > 0 && right.every(n => options.some(o => o.no === n));
+      const copy = mineBox && mineBox.cloneNode(true);
+      if (copy) { copy.querySelectorAll('.point').forEach(e => e.remove()); if (copy.firstElementChild && tx(copy.firstElementChild) === '回答') copy.firstElementChild.remove(); }
+      const inside = [mineBox, ...about].filter(Boolean).map(pick);
+      if (options.some(o => !o.text) || inside.some(x => x.other)) no('結果に、アプリで表示できない図などがある');
+      review = {
+        mark: tx(verdict).replace(/^結果\\s*/, '').replace(/\\s*です。?$/, ''),
+        options: options.map((o, i) => ({ text: o.no + '. ' + o.text, isMine: o.mine, isCorrect: known && right.includes(o.no), note: paired ? notes[i].text : '' })),
+        mine: options.length ? [] : rich(copy), correct: known || !key ? '' : right.join('、'),
+        note: paired ? [] : about.flatMap((b, i) => [...(i ? [{ text: '\\n', href: null }] : []), ...rich(b)]), media: inside.flatMap(x => x.list)
+      };
+    }
     // 同じ名前の欄が複数あると、どれに入れるか決められない
-    if (!fields.length) no('回答欄が見つからない');
+    if (!fields.length && !review) no('回答欄が見つからない');
     if (new Set(fields.map(f => f.name)).size !== fields.length) no('回答欄を区別できない');
     if ([...form.querySelectorAll(media)].some(e => !e.closest(mathSel))) no('回答欄に画像や音声がある');
     // 説明文と回答欄を、ページに書かれた順に並べる
@@ -382,7 +501,8 @@ enum Scripts {
     let line = '';
     const flush = () => {
       const s = line.replace(/\\s+/g, ' ').trim();
-      if (s) layout.push({ text: s, field: null });
+      // 字数制限は、文字数と一緒に回答欄の下に出す
+      if (s && !(/^字数制限\\s*[::]/.test(s) && fields.some(f => f.minLength || f.maxLength))) layout.push({ text: s, field: null });
       line = '';
     };
     const walk = n => {
@@ -449,9 +569,19 @@ enum Scripts {
       numbers.set(Number(b.value), { number: Number(b.value), answered: !!mark && !/eeeeee/i.test(mark.getAttribute('color') || '') });
     }
     const page = Number(form.page && form.page.value) || 1;
-    if (!numbers.size) numbers.set(page, { number: page, answered: false });
+    const canJump = numbers.size > 1;
+    // 一問一答では、問題の番号はボタンではなく「× Q. 1」のような文字で並ぶ
+    if (!numbers.size) {
+      const last = form.button_url ? Number(new URL(form.button_url.value, answerDoc.location.href).searchParams.get('end_page')) : 0;
+      for (let n = 1; n <= last && n <= 500; n++) numbers.set(n, { number: n, answered: false });
+      for (const d of frames) if (/dqstn_button/.test(d.location.pathname)) for (const c of d.querySelectorAll('td')) {
+        const m = tx(c).match(/^(\\S?)\\s*Q\\.\\s*(\\d+)$/);
+        if (m) numbers.set(Number(m[2]), { number: Number(m[2]), answered: /[^*>]/.test(m[1]) });
+      }
+    }
+    if (!numbers.has(page)) numbers.set(page, { number: page, answered: false });
     return result({
-      state: 'question', ready: !!q, supported: !reasons.length, reason: reasons.join('うえ、'), limitLeft, deadlineLeft, note: rich(text), media: shown.list, fields, layout, page,
+      state: 'question', ready: !!q && reviewReady, canCheck: has('checkAnswer'), canJump, review, supported: !reasons.length, reason: reasons.join('うえ、'), limitLeft, deadlineLeft, note: rich(text), media: shown.list, fields, layout, page,
       pages: [...numbers.values()].sort((a, b) => a.number - b.number),
       hasNext: has('nextPage'), hasPrevious: has('prevPage'), canSave: has('bookmarkAndClose'),
       gradeLabel: tx(answerDoc.querySelector('#GradeBtn')), points: tx(form.querySelector('.point')).replace(/[()\\s]/g, '')
@@ -538,10 +668,10 @@ enum Scripts {
     """
 
     /// arguments: courseID, contentsID
-    static let quizResults = """
+    static let quizResults = document + """
     const r = await fetch('/webclass/course.php/' + courseID + '/contents/' + contentsID + '/results', { credentials: 'same-origin' });
     if (!r.ok || !/\\/results/.test(r.url)) return null;
-    const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+    const doc = await documentOf(r);
     const links = [...doc.querySelectorAll('a[href*="mbl.php/question_results"]')];
     return JSON.stringify(links.map(a => {
       const href = a.getAttribute('href'), row = a.closest('tr');

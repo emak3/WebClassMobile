@@ -62,14 +62,8 @@ private struct MaterialRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.title)
                     FactLine(details)
-                    if item.needsResubmission {
-                        status("再提出が必要", "exclamationmark.triangle.fill", .red)
-                    } else if item.isDone {
-                        status(item.isReport ? item.reportFile ?? "提出済み" : "回答済み", "checkmark.circle.fill", .green)
-                    } else if item.status == .empty {
-                        status("開いただけで未提出", "circle.dashed", .secondary)
-                    } else if item.needsCheck {
-                        status("提出できたか要確認", "questionmark.circle", .secondary)
+                    if let mark = item.mark {
+                        status(mark.text, mark.symbol, mark.color).accessibilityLabel(mark.spoken)
                     } else if item.canOpen, let end = item.end, end.isUrgent, item.isTask {
                         status(end.deadlineLabel, "clock.badge.exclamationmark.fill", .red)
                     }
