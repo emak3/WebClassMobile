@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirms = false
     @State private var confirmsForget = false
+    @State private var icon = AppIcon.current
 
     var body: some View {
         NavigationStack {
@@ -52,6 +53,13 @@ struct SettingsView: View {
                     Text("WebClass と学務システムからログアウトし、保存した ID とパスワードを含めて、この端末の内容をすべて消去します。")
                 }
                 Section {
+                    if UIApplication.shared.supportsAlternateIcons {
+                        NavigationLink { AppIconView(icon: $icon) } label: {
+                            LabeledContent("アプリアイコン") {
+                                Image(icon.preview).resizable().frame(width: 26, height: 26).accessibilityLabel(icon.name)
+                            }
+                        }
+                    }
                     NavigationLink("Siri とショートカット") { SiriGuideView() }
                 }
                 if !model.isDemo {
