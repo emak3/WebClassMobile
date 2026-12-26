@@ -1,0 +1,47 @@
+{
+  "features" : [
+    "refractivity"
+  ],
+  "fill" : {
+    "automatic-gradient" : "extended-srgb:0.11000,0.40000,0.78000,1.00000"
+  },
+  "groups" : [
+    {
+      "blur-material" : 0.5,
+      "layers" : [
+        {
+          "image-name" : "left.svg",
+          "name" : "left"
+        },
+        {
+          "image-name" : "right.svg",
+          "name" : "right",
+          "opacity" : 0.75
+        }
+      ],
+      "position" : {
+        "scale" : 1.12,
+        "translation-in-points" : [
+          9,
+          4
+        ]
+      },
+      "refractivity" : {
+        "depth" : 0,
+        "enabled" : true,
+        "strength" : 0.5
+      },
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.4
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}
