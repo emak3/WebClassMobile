@@ -316,9 +316,9 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
         return try await serial { try await self.sendQuiz(command, number: number, answers: answers) { _ in true } }
     }
 
-    /// 「採点」や「終了」を一度だけ押し、問題のページが閉じるまで待つ
+    /// 「採点」や「終了」を一度だけ押し、問題のページが閉じるまで待つ。教材の説明に戻ることもある
     func gradeQuiz(answers: [String: [String]]) async throws {
-        try await serial { _ = try await self.sendQuiz("gradeAndClose", number: 0, answers: answers) { $0.state == "closed" } }
+        try await serial { _ = try await self.sendQuiz("gradeAndClose", number: 0, answers: answers) { $0.state != "question" } }
     }
 
     /// 時間切れ。WebClass のページが自動で送るのを待ち、送らなければ同じ処理を一度だけ呼ぶ

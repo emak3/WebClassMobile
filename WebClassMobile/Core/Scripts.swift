@@ -542,8 +542,11 @@ enum Scripts {
     const r = await fetch('/webclass/course.php/' + courseID + '/contents/' + contentsID + '/results', { credentials: 'same-origin' });
     if (!r.ok || !/\\/results/.test(r.url)) return null;
     const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
-    const links = [...doc.querySelectorAll('a[href*="mbl.php/question_results"]')].map(a => a.getAttribute('href'));
-    return JSON.stringify(links.map(href => ({ id: new URL(href, location.href).searchParams.get('answer_id') || '', href })).filter(l => l.id));
+    const links = [...doc.querySelectorAll('a[href*="mbl.php/question_results"]')];
+    return JSON.stringify(links.map(a => {
+      const href = a.getAttribute('href'), row = a.closest('tr');
+      return { id: new URL(href, location.href).searchParams.get('answer_id') || '', href, row: (row || a).textContent.replace(/\\s+/g, ' ').trim() };
+    }).filter(l => l.id));
     """
 
     /// arguments: href
@@ -581,6 +584,16 @@ enum Scripts {
       const m = !points && n.nodeName === 'P' && tx(n).match(/^(\\S+ \\/ [\\d.]+) ?点$/);
       if (m) { points = m[1]; continue; }
       parts[parts.length - 1].node.appendChild(n);
+    }
+    // 自分の回答の改行は br ではなく改行文字で書かれているので、読む前に置きかえる
+    for (const p of parts) {
+      if (!/回答/.test(p.title) || /正解|正答|解説/.test(p.title)) continue;
+      const texts = [], walker = doc.createTreeWalker(p.node, 4);
+      while (walker.nextNode()) texts.push(walker.currentNode);
+      for (const t of texts) {
+        const lines = t.data.replace(/^\\s*\\n\\s*|\\s*\\n\\s*$/g, ' ').split(/\\r\\n?|\\n/);
+        if (lines.length > 1) t.replaceWith(...lines.flatMap((s, i) => i ? [doc.createElement('br'), s] : [s]));
+      }
     }
     return {
       status, points, media: shown.list,

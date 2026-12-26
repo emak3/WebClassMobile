@@ -140,10 +140,12 @@ struct QuizView: View {
                    "まだ提出していません。続きは、同じ項目をもう一度開いて回答してください。") { Button("完了") { dismiss() }.buttonStyle(.glassProminent) }
         case .unknown:
             notice("提出を確認できません", "questionmark.circle.fill", .secondary,
-                   "WebClass に新しい結果が見つかりません。通信が切れた場合のほか、途中保存した場合や、結果が公開されない設定の場合も、この表示になります。") {
+                   session.latest == nil ? "WebClass に結果がまだありません。届いていないか、結果が公開されない設定の可能性があります。"
+                   : "今回の回答が WebClass に届いたかを判定できません。最新の結果を開き、今回の回答が載っていれば届いています。") {
                 Button("もう一度確認") { Task { await session.confirm() } }.buttonStyle(.glassProminent)
+                if let latest = session.latest { NavigationLink("最新の結果を見る", value: latest) }
                 if let text = session.typedText {
-                    Button("このページの回答をコピー") { UIPasteboard.general.string = text }
+                    Button("入力した回答をコピー") { UIPasteboard.general.string = text }
                 }
                 Button("WebClass のページを表示") { model.openInWebClass() }
             }

@@ -81,6 +81,8 @@ struct QuizPage: Decodable {
 struct QuizResultLink: Decodable, Hashable {
     let id: String
     let href: String
+    /// 一覧の行の文字。日時や点が変わったことを見分ける
+    let row: String
 }
 
 struct QuizResult: Decodable, Hashable {
@@ -117,6 +119,16 @@ struct QuizAnswer: Decodable, Hashable {
     var isCorrect: Bool { status.hasPrefix("正解") }
     /// 答えとして見せられる内容があるか。正解が非公開でも、正解した自分の回答は答えになる
     var isDisclosed: Bool { !solutions.isEmpty || (isCorrect && mine != nil) }
+}
+
+extension QuizResultLink {
+    /// 行に書かれた日時。並べて比べるために使う
+    var day: String { row.firstMatch(of: /\d{4}-\d\d-\d\d \d\d:\d\d:\d\d/).map { String($0.output) } ?? "" }
+}
+
+private extension String {
+    /// 空白と改行を除いた文字。同じ回答かを比べる
+    var squeezed: String { filter { !$0.isWhitespace } }
 }
 
 extension QuizAnswer.Part {
@@ -161,6 +173,14 @@ final class QuizSession: Identifiable {
     private(set) var history: [QuizResultLink] = []
     /// 前回までの結果を読めたか。読めていないと、新しい結果を見分けられない
     private var knowsHistory = false
+    /// 始める前の結果に載っていた自分の回答。結果の番号ごと
+    @ObservationIgnored private var oldAnswers: [String: Set<String>] = [:]
+    /// 「採点」と一緒に送った文章の回答
+    @ObservationIgnored private var sentTexts: [String] = []
+    /// 確かめられなかったときに、利用者が自分で見るための一番新しい結果
+    private(set) var latest: QuizResultLink?
+    /// 問題ごとに入力した文章
+    @ObservationIgnored private var written: [Int: String] = [:]
     /// WebClass が結果の画面で公開している答え。回答中のページには触れないよう、始める前に読んでおく
     private(set) var disclosed: [DisclosedAnswer] = []
     private(set) var isReadingAnswers = false
@@ -188,11 +208,14 @@ final class QuizSession: Identifiable {
 
     init(item: CourseItem) { self.item = item }
 
-    /// 最後のページで入力した文章。送信できなかったときに失わないようにする
+    /// この回に入力した文章。送信できなかったときに失わないようにする
     var typedText: String? {
-        let text = (page?.fields ?? []).filter { $0.kind == .text }.compactMap { answers[$0.name]?.first }
-            .filter { !$0.isEmpty }.joined(separator: "\n")
-        return text.isEmpty ? nil : text
+        let texts = written.filter { !$0.value.isEmpty }.sorted { $0.key < $1.key }
+        if texts.isEmpty { return nil }
+        return texts.count == 1 ? texts[0].value : texts.map { "問 \($0.key)\n\($0.value)" }.joined(separator: "\n\n")
+    }
+    private var pageTexts: [String] {
+        (page?.fields ?? []).filter { $0.kind == .text }.compactMap { answers[$0.name]?.first }.filter { !$0.isEmpty }
     }
 
     var isBusy: Bool { if case .loading = phase { true } else { false } }
@@ -222,6 +245,7 @@ final class QuizSession: Identifiable {
             for link in history.suffix(3).reversed() {
                 guard !Task.isCancelled, let result = try? await client.quizResult(link), !result.questions.isEmpty,
                       let answers = try? await client.quizAnswers(result.questions) else { continue }
+                if !answers.contains(where: { $0 == nil }) { oldAnswers[link.id] = Set(answers.compactMap { $0?.mine?.plain.squeezed }) }
                 for (question, answer) in zip(result.questions, answers) {
                     guard let answer, answer.isDisclosed || answer.mine != nil,
                           !disclosed.contains(where: { $0.number == question.number && $0.answer.question == answer.question }) else { continue }
@@ -283,13 +307,17 @@ final class QuizSession: Identifiable {
         remember()
         copying?.cancel()
         phase = .loading("回答を送信しています")
+        sentTexts = pageTexts
+        sentWithoutReply = false
         do {
             try await client.gradeQuiz(answers: answers)
             await confirm()
         } catch ClientError.rejected(let message) {
             resume(message)
         } catch {
-            phase = .unknown
+            // 応答がなくても届いていることがある
+            sentWithoutReply = true
+            await confirm()
         }
     }
 
@@ -346,7 +374,12 @@ final class QuizSession: Identifiable {
         expiredPage = current
         copying?.cancel()
         phase = .loading("時間になりました。回答を送信しています")
-        do { show(try await client.expireQuiz(answers: answers)) } catch { phase = .unknown }
+        remember()
+        sentTexts = pageTexts
+        do { show(try await client.expireQuiz(answers: answers)) } catch {
+            sentWithoutReply = true
+            await confirm()
+        }
     }
 
     private func resume(_ message: String) {
@@ -400,7 +433,23 @@ final class QuizSession: Identifiable {
 
     // MARK: 結果
 
-    /// 新しい結果が増えたときだけ、終わったと伝える
+    /// 送った後に、問題のページが閉じたことを確かめられなかった
+    @ObservationIgnored private var sentWithoutReply = false
+
+    /// 送った文章が、その結果に載っているか。採点は最後の回答と一緒に送るので、載っていれば届いている
+    private func holdsSent(_ result: QuizResult, _ link: QuizResultLink) async -> Bool {
+        let sent = sentTexts.map(\.squeezed).filter { !$0.isEmpty }
+        guard !sent.isEmpty, let answers = try? await client.quizAnswers(result.questions) else { return false }
+        let mine = answers.compactMap { $0?.mine?.plain.squeezed }, old = oldAnswers[link.id]
+        // 前からある結果は、始める前の内容を知っているときだけ比べられる
+        if history.contains(where: { $0.id == link.id }), old == nil { return false }
+        return sent.allSatisfy { text in
+            mine.contains { $0.contains(text) } && !(old ?? []).contains { $0.contains(text) }
+        }
+    }
+
+    /// 新しい結果か、内容が変わった結果があるときだけ、終わったと伝える。
+    /// WebClass は始めただけで結果の行を作ることがあるので、応答がなかったときは送った回答が載っているかも見る
     func confirm() async {
         phase = .loading("結果を確認しています")
         guard let id = item.contentsID, knowsHistory else { phase = .unknown; return }
@@ -410,12 +459,20 @@ final class QuizSession: Identifiable {
             phase = .unknown
             return
         }
-        let old = Set(history.map(\.id))
-        if let link = links.first(where: { !old.contains($0.id) }) {
+        let old = Dictionary(history.map { ($0.id, $0.row) }) { first, _ in first }
+        latest = links.max { $0.day < $1.day }
+        for link in links.filter({ old[$0.id] != $0.row }) + links.filter({ old[$0.id] == $0.row }).suffix(3) {
+            let isNew = old[link.id] != link.row
+            let found = try? await client.quizResult(link)
+            var arrived = isNew && !remains && !sentWithoutReply
+            if !arrived, let found { arrived = await holdsSent(found, link) }
+            guard arrived else { continue }
             graded = true
-            result = try? await client.quizResult(link)
+            result = found
             phase = .finished
-        } else if remains, page?.supported == true, !prefersWeb {
+            return
+        }
+        if remains, page?.supported == true, !prefersWeb {
             resume("WebClass に新しい結果がありません。まだ送信できていないようです。")
         } else {
             phase = .unknown
@@ -427,6 +484,7 @@ final class QuizSession: Identifiable {
     private func remember() {
         guard let page, page.state == "question", page.supported else { return }
         let filled = page.fields.allSatisfy { !(answers[$0.name] ?? []).allSatisfy(\.isEmpty) }
+        written[page.page] = pageTexts.joined(separator: "\n")
         visited[page.page] = (filled, page.fields.allSatisfy { $0.isWithinLimit(answers[$0.name] ?? []) })
     }
 
