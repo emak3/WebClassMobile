@@ -2,7 +2,6 @@ import SwiftUI
 
 /// コースの、教材以外の機能の一覧
 struct CourseToolsView: View {
-    @Environment(AppModel.self) private var model
     let course: Course
 
     var body: some View {
@@ -23,9 +22,9 @@ struct CourseToolsView: View {
                 link("アクセスログ", "clock.arrow.circlepath", .accessLog)
             }
             Section("そのほか") {
-                web("出題分野ごとの成績", "chart.pie", "course.php/\(course.id)/area-score")
-                web("SCORM の成績一覧", "play.rectangle", "scormResultView.php")
-                web("学習カルテ", "person.text.rectangle", "carte.php")
+                link("出題分野ごとの成績", "chart.pie", .area)
+                link("SCORM の成績", "play.rectangle", .scorm)
+                link("学習カルテ", "person.text.rectangle", .carte)
             }
         }
         .headerProminence(.increased)
@@ -37,18 +36,12 @@ struct CourseToolsView: View {
     private func link(_ title: String, _ symbol: String, _ kind: CourseTool.Kind) -> some View {
         NavigationLink(value: CourseTool(course: course, kind: kind, title: title)) { Label(title, optical: symbol) }
     }
-    /// WebClass のページを読み取って、シートで表示する
-    private func web(_ title: String, _ symbol: String, _ path: String) -> some View {
-        Button { model.open(.tool(title, path, in: course)) } label: {
-            Label { Text(title).foregroundStyle(Color.primary) } icon: { OpticalSymbol(symbol) }
-        }
-    }
 }
 
 struct CourseTools: Hashable { let course: Course }
 
 struct CourseTool: Hashable {
-    enum Kind: Hashable { case scores, reports, note, attendance, notices, timeline, info, accessLog }
+    enum Kind: Hashable { case scores, reports, note, attendance, notices, timeline, info, accessLog, area, scorm, carte }
     let course: Course
     let kind: Kind
     let title: String
@@ -68,6 +61,8 @@ struct CourseToolView: View {
             case .notices: CourseNoticesView(course: tool.course)
             case .timeline: CourseTimelineView(course: tool.course)
             case .info: InfoView(course: tool.course)
+            case .area: AreaScoreView(tool: tool)
+            case .scorm, .carte: ChoiceView(tool: tool)
             }
         }
         .navigationTitle(tool.title)
@@ -241,20 +236,21 @@ private struct PlainPageView: View {
     var body: some View {
         Loaded(empty: "記録はありません", isEmpty: \.isEmpty) {
             try await $0.plainPage(course: tool.course.id, page)
-        } content: { PlainPageContent(tool: tool, page: page, content: $0) }
+        } content: { PlainPageContent(tool: tool, path: "course.php/\(tool.course.id)/\(page)", content: $0) }
     }
 }
 
 struct PlainPageContent: View {
     @Environment(AppModel.self) private var model
     let tool: CourseTool
-    let page: String
+    /// WebClass のページの場所
+    let path: String
     let content: PlainPage
 
     var body: some View {
         Group {
             if content.hasForm {
-                Section { Button("WebClass のページを表示") { model.open(.tool(tool.title, "course.php/\(tool.course.id)/\(page)", in: tool.course)) } }
+                Section { Button("WebClass のページを表示") { model.open(.tool(tool.title, path, in: tool.course)) } }
             }
             if !content.message.isEmpty { Section { Text(content.message) } }
             ForEach(Array(content.tables.enumerated()), id: \.offset) { _, table in

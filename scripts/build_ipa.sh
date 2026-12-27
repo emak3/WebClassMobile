@@ -6,7 +6,7 @@ rm -rf build
 xcodebuild -project WebClassMobile.xcodeproj -scheme WebClassMobile -configuration Release \
   -destination 'generic/platform=iOS' -derivedDataPath build/dd \
   CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= CURRENT_PROJECT_VERSION="${BUILD_NUMBER:-1}" \
-  DEPLOYMENT_POSTPROCESSING=YES build
+  PUSH_SERVER= PUSH_KEY= CODE_SIGN_ENTITLEMENTS= DEVELOPMENT_TEAM= DEPLOYMENT_POSTPROCESSING=YES build
 app=build/dd/Build/Products/Release-iphoneos/WebClassMobile.app
 test -f "$app/WebClassMobile"
 mkdir -p build/Payload

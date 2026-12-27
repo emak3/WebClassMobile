@@ -124,6 +124,7 @@ final class AppModel {
     func loginSucceeded() {
         showsLogin = false
         auth = .signedIn
+        WebClassLogin.shared.resume()
         Task { await refresh() }
     }
 
@@ -137,6 +138,9 @@ final class AppModel {
         UserDefaults.standard.removeObject(forKey: "hasSignedIn")
         snapshot = nil
         SpotlightIndex.clear()
+        SearchLibrary.shared.clear()
+        Notifier.shared.clear()
+        WebClassLogin.shared.forget()
         unreadMessages = 0
         refreshError = nil
         isDemo = false
@@ -159,6 +163,7 @@ final class AppModel {
         let current = generation
         guard !isDemo, let list = try? await client.messages(.inbox, course: nil), current == generation else { return }
         unreadMessages = list.unread ?? 0
+        Notifier.shared.sawMessages(list.messages)
     }
 
     func selectTerm(year: String, semester: String) async {
@@ -428,5 +433,6 @@ final class AppModel {
         guard !isDemo, let snapshot, let data = try? JSONEncoder().encode(snapshot) else { return }
         LocalStore.write(data, to: Self.cacheURL)
         SpotlightIndex.update(tasks: tasks, courses: snapshot.home.allCourses)
+        Notifier.shared.update(self)
     }
 }

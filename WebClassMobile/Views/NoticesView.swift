@@ -5,28 +5,31 @@ struct AllNotices: Hashable {}
 
 struct NoticesView: View {
     @Environment(AppModel.self) private var model
-    @State private var list: NoticeList?
+    @State private var notices: [Notice]?
+    @State private var page = 1
+    @State private var hasMore = false
 
     var body: some View {
         List {
-            Section { ForEach(list?.notices ?? model.home?.notices ?? []) { NoticeRow(notice: $0) } }
-            if list?.hasMore == true {
-                Section {
-                    Button("過去のお知らせを WebClass で表示") { model.open(WebTarget(title: "お知らせ", url: Site.url("information.php/"))) }
-                }
+            Section {
+                ForEach(notices ?? model.home?.notices ?? []) { NoticeRow(notice: $0) }
+                if hasMore { ProgressView().frame(maxWidth: .infinity).id(page).onAppear { Task { await load(page + 1) } } }
             }
         }
         .tightTop()
         .navigationTitle("お知らせ")
         .toolbarTitleDisplayMode(.inlineLarge)
-        .refreshable { await load() }
-        .task { if list == nil { await load() } }
+        .refreshable { await load(1) }
+        .task { if notices == nil { await load(1) } }
     }
 
-    private func load() async {
+    private func load(_ number: Int) async {
         guard !model.isDemo else { return }
         // 読めなかったときは、ホームで取得済みのお知らせを表示し続ける
-        if let latest = try? await model.client.noticeList() { list = latest }
+        guard let latest = try? await model.client.noticeList(page: number) else { hasMore = false; return }
+        let old = number == 1 ? [] : notices ?? [], known = Set(old.map(\.id))
+        let new = latest.notices.filter { !known.contains($0.id) }
+        (notices, page, hasMore) = (old + new, number, latest.hasMore && !new.isEmpty)
     }
 }
 
@@ -48,7 +51,7 @@ struct NoticeView: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 if let document {
-                    RichText(document.body)
+                    if !document.body.isEmpty { RichText(document.body) }
                 } else if let error {
                     Text(error).foregroundStyle(.secondary)
                 } else {

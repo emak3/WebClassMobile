@@ -51,6 +51,7 @@ private struct TaskList: View {
     var body: some View {
         List {
             StatusSection()
+            if filter == .open { NotificationOffer() }
             if let progress = model.syncProgress {
                 Section { ProgressView(model.syncMessage, value: progress) }
             }

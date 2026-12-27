@@ -1,7 +1,7 @@
 import Foundation
 
 /// WebClass の文章。リンクだけを残して、アプリの文字で表示する
-struct TextRun: Decodable, Hashable {
+struct TextRun: Codable, Hashable {
     let text: String
     let href: String?
 }
@@ -18,7 +18,7 @@ extension [TextRun] {
     }
 }
 
-struct Attachment: Decodable, Hashable, Identifiable {
+struct Attachment: Codable, Hashable, Identifiable {
     let name: String
     let url: String
     var id: String { url }

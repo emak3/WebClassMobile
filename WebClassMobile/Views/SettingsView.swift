@@ -22,6 +22,11 @@ struct SettingsView: View {
                 if !model.isDemo {
                     Section {
                         NavigationLink { SchoolScreen() } label: { LabeledContent("学校の接続先", value: School.shared.webClass?.host() ?? "未設定") }
+                        if School.shared.webClass != nil {
+                            NavigationLink { WebClassLoginView() } label: {
+                                LabeledContent("WebClass の自動ログイン", value: !WebClassLogin.shared.isSaved ? "オフ" : WebClassLogin.shared.problem == nil ? "オン" : "停止中")
+                            }
+                        }
                     }
                     Section {
                         if gakumu.savesLogin {
@@ -53,6 +58,9 @@ struct SettingsView: View {
                     Text("WebClass と学務システムからログアウトし、保存した ID とパスワードを含めて、この端末の内容をすべて消去します。")
                 }
                 Section {
+                    if !model.isDemo {
+                        NavigationLink { NotificationSettingsView() } label: { LabeledContent("通知", value: Notifier.shared.settings.isOn ? "オン" : "オフ") }
+                    }
                     if UIApplication.shared.supportsAlternateIcons {
                         NavigationLink { AppIconView(icon: $icon) } label: {
                             LabeledContent("アプリアイコン") {
@@ -64,11 +72,11 @@ struct SettingsView: View {
                 }
                 if !model.isDemo {
                     Section {
-                        web("参加可能なコース", "index.php/courses/")
-                        web("アカウント情報", "user.php/config")
-                        web("WebClass のマニュアル", "user.php/manual")
+                        NavigationLink("参加可能なコース") { OpenCoursesView { web($0, $1) } }
+                        NavigationLink("アカウント情報") { AccountView() }
+                        NavigationLink("WebClass のマニュアル") { ManualView() }
                         Link("WebClass のよくある質問", destination: URL(string: "https://datapacific.zohodesk.com/portal/ja/kb/webclass-faq")!)
-                    } header: { Text("WebClass のページ") }
+                    } header: { Text("WebClass") }
                 }
                 Section {
                     LabeledContent("バージョン", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
@@ -87,14 +95,12 @@ struct SettingsView: View {
         .presentationDragIndicator(.visible)
     }
 
-    private func web(_ title: String, _ path: String) -> some View {
-        Button(title) {
-            dismiss()
-            // シートが閉じ終わってから全画面を開く
-            Task {
-                try? await Task.sleep(for: .milliseconds(600))
-                model.open(WebTarget(title: title, url: Site.url(path)))
-            }
+    private func web(_ title: String, _ url: URL) {
+        dismiss()
+        // シートが閉じ終わってから全画面を開く
+        Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            model.open(WebTarget(title: title, url: url))
         }
     }
 }

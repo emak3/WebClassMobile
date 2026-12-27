@@ -1,0 +1,6 @@
+// 自分で署名してビルドする人は、Local.xcconfig に自分の値を書く。Local.xcconfig は GitHub に送らない
+APP_ID = dev.emak3.webclassmobile
+// 合図のサーバー。空なら使わない。作り方は server/README.md にある
+PUSH_SERVER =
+PUSH_KEY =
+#include? "Local.xcconfig"

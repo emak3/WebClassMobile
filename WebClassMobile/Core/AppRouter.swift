@@ -9,6 +9,13 @@ final class AppRouter {
     var gakumu: [GakumuRoute]?
     var course: Course?
     var query: String?
+    /// 押された通知が示すもの。ログインと時間割の読み込みが終わってから開く
+    var arrived: Arrival?
+    /// 「今日」のタブで開く画面
+    var today: TodayRoute?
+
+    enum Arrival: Equatable { case item(course: String, contents: String), notice(String), messages, login }
+    enum TodayRoute: Equatable { case notice(Notice), messages }
 
     func showGakumu(_ routes: GakumuRoute...) { gakumu = routes; tab = .gakumu }
     func show(_ course: Course) { self.course = course; tab = .timetable }

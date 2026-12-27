@@ -4,6 +4,12 @@ import WebKit
 enum ClientError: LocalizedError {
     case needsLogin, timeout, interrupted, unexpectedPage, unsupported
     case network(String)
+    /// 自動ログインで、ID かパスワードが受け付けられなかった
+    case loginRejected(String)
+    /// 自動ログインで、スマホでの確認など、利用者がその場で行う手順を求められた
+    case extraStep
+    /// 自動ログインで、進め方のわからない画面に着いた
+    case loginStuck(String)
     /// ファイルを WebClass のページが受け付けなかった。まだ送っていない
     case rejected(String)
 
@@ -14,6 +20,9 @@ enum ClientError: LocalizedError {
         case .interrupted: "読み込みを中断しました。"
         case .unexpectedPage: "WebClass のページを読み取れませんでした。"
         case .unsupported: "この教材はアプリ内の表示に対応していません。"
+        case .loginRejected(let message): message
+        case .extraStep: "ログインに、確認コードの入力やスマートフォンでの承認などが必要です。「ログイン」から自分でログインしてください。"
+        case .loginStuck(let page): "ログインの途中の\(page.isEmpty ? "" : "「\(page)」という")画面で止まりました。「ログイン」から自分でログインしてください。"
         case .network(let message), .rejected(let message): message
         }
     }
@@ -27,6 +36,8 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var tail: Task<Void, Never>?
     private var busy = false
     private var interactive = 0
+    /// 利用者が WebClass のページや教材を開いている
+    var isInteractive: Bool { interactive > 0 }
     private var failure: String?
     /// レポートの確認のために開いてあるコース
     private var openedCourse: String?
@@ -35,9 +46,9 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var allowsOverwrite = false
 
     /// `isMain` が false のものは、提出画面が一時的に使う
-    init(isMain: Bool = true) {
+    init(isMain: Bool = true, store: WKWebsiteDataStore = .default()) {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
+        config.websiteDataStore = store
         config.allowsInlineMediaPlayback = true
         // 教材は別の画面で開くものがあり、その呼び出しは押した直後とは限らない
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -428,9 +439,9 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    func noticeList() async throws -> NoticeList {
+    func noticeList(page: Int = 1) async throws -> NoticeList {
         try await serial {
-            try await self.open(Site.url("information.php/")) { $0.complete && $0.path.contains("/information.php") }
+            try await self.open(Site.url("information.php/" + (page > 1 ? "?page=\(page)" : ""))) { $0.complete && $0.path.contains("/information.php") }
             return try await self.decode(NoticeList.self, Scripts.noticeList)
         }
     }
@@ -562,13 +573,59 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
             try await wait(until: ready)
         } catch ClientError.needsLogin {
             // Microsoft 側のログインが残っていれば、画面を出さずに復帰できる
+            let login = WebClassLogin.shared.usable
             try await load(Site.login)
-            try await wait { $0.loggedIn && $0.complete }
+            if let login {
+                do { try await enter(login) } catch {
+                    WebClassLogin.shared.failed(error)
+                    switch error { case ClientError.loginRejected, ClientError.extraStep, ClientError.loginStuck: throw ClientError.needsLogin; default: throw error }
+                }
+            } else {
+                try await wait { $0.loggedIn && $0.complete }
+            }
             if url != Site.root {
                 try await load(url)
                 try await wait(until: ready)
             }
         }
+    }
+
+    func signIn(_ login: SavedLogin) async throws {
+        try await serial {
+            try await self.load(Site.login)
+            try await self.enter(login)
+        }
+    }
+
+    /// ログインページに ID とパスワードを入れ、WebClass に着くまで進める。パスワードを送るのは一度だけ
+    private func enter(_ login: SavedLogin) async throws {
+        struct Step: Decodable { let state: String; let message, page, heading: String?; let atSchool: Bool? }
+        let started = Date.now, origins = WebClassLogin.origins
+        var sent = false, reopened = false, page = "", since = Date.now
+        while Date.now.timeIntervalSince(started) < 60 {
+            if interactive > 0 { webView.stopLoading(); throw ClientError.interrupted }
+            if let failure { throw ClientError.network(failure) }
+            try await Task.sleep(for: .milliseconds(300))
+            // ページの作りに触られないよう、ページのスクリプトとは別の場所で動かす
+            guard let json = try? await webView.callAsyncJavaScript(Scripts.signIn, arguments: [
+                "user": login.user, "password": login.password, "origins": origins, "sent": sent], in: nil, contentWorld: .defaultClient) as? String,
+                let step = try? JSONDecoder().decode(Step.self, from: Data(json.utf8)) else { continue }
+            switch step.state {
+            case "done": return
+            case "sent": sent = true
+            case "rejected": throw ClientError.loginRejected(step.message.flatMap { $0.isEmpty ? nil : $0 } ?? "ID かパスワードが正しくありません。")
+            case "extra": throw ClientError.extraStep
+            default: break
+            }
+            // 同じ画面のまま進まないとき
+            if step.state != "wait" || step.page != page { (page, since) = (step.page ?? "", .now) }
+            guard !page.isEmpty, Date.now.timeIntervalSince(since) > 8 else { continue }
+            if step.atSchool == true, !reopened {
+                reopened = true
+                try await load(Site.root)
+            } else { throw ClientError.loginStuck(step.heading ?? "") }
+        }
+        throw ClientError.timeout
     }
 
     private func load(_ url: URL) async throws {

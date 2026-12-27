@@ -1,0 +1,16 @@
+name = "webclass-signal"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# 日本時間の6時から23時台まで、20分おき(時刻は UTC で書く)。
+# iOS は合図が多すぎると間引くので、1時間に3回までにする
+[triggers]
+crons = ["*/20 21-23,0-14 * * *"]
+
+# アプリの ID。deploy.sh が Local.xcconfig から入れる
+[vars]
+APNS_TOPIC = ""
+
+# 端末への宛先。最初のデプロイのときに自動で作られる
+[[kv_namespaces]]
+binding = "DEVICES"

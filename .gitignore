@@ -6,3 +6,9 @@ xcuserdata/
 *.ipa
 *.mobileprovision
 *.p12
+Local.xcconfig
+*.p8
+node_modules/
+.wrangler/
+.dev.vars
+wrangler.local.toml

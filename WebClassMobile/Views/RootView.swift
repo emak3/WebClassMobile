@@ -44,13 +44,41 @@ struct RootView: View {
             tab = wanted
             router.tab = nil
         }
+        .onChange(of: router.arrived, initial: true) { openArrived() }
+        .onChange(of: model.auth) { openArrived() }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .background { Notifier.shared.schedule() }
             if phase == .background { leftAt = .now }
             if phase == .active { gakumu.restore() }
             if phase == .active, let left = leftAt {
                 leftAt = nil
                 if left.timeIntervalSinceNow < -15 * 60, model.auth == .signedIn { Task { await model.refresh() } }
             }
+        }
+    }
+
+    /// 通知を押したときの行き先。ログインを確かめ終えてから開く
+    private func openArrived() {
+        guard let arrived = router.arrived else { return }
+        if model.auth == .signedOut { router.arrived = nil; model.showsLogin = true; return }
+        guard let home = model.home, model.auth == .signedIn else { return }
+        router.arrived = nil
+        switch arrived {
+        case .item(let courseID, let contents):
+            let item = contents.isEmpty ? nil : model.snapshot?.pages[courseID]?.items.first { $0.contentsID == contents }
+            if let item, item.canOpen, !item.isMaterial, !item.isForum, model.webTarget == nil, model.quiz == nil, model.submission == nil {
+                tab = .tasks
+                model.start(item)
+            } else if let course = home.allCourses.first(where: { $0.id == courseID }) ?? item.map(model.course(of:)) {
+                router.show(course)
+            }
+        case .notice(let id):
+            router.today = home.notices.first { $0.id == id }.map { .notice($0) }
+            tab = .today
+        case .messages:
+            router.today = .messages
+            tab = .today
+        case .login: break
         }
     }
 
@@ -82,7 +110,7 @@ struct WelcomeView: View {
                     .padding(.top, 64).padding(.bottom, 12)
                 feature("calendar", "時間割", "今日の授業と週の予定をすぐに確認できます。")
                 feature("checklist", "課題", "全コースの課題を締切順にまとめます。")
-                feature("lock", "安全なログイン", "WebClass には学校のログインページから直接ログインし、そのパスワードは保存しません。")
+                feature("lock", "安全なログイン", "WebClass には学校のログインページから直接ログインします。")
             }
             .frame(maxWidth: 480, alignment: .leading)
             .padding(.horizontal, 32)

@@ -82,5 +82,14 @@ struct TodayView: View {
             .sheet(isPresented: $showsSettings) { SettingsView() }
             .courseDestination()
         }
+        .onChange(of: AppRouter.shared.today, initial: true) { _, route in
+            guard let route else { return }
+            path = NavigationPath()
+            switch route {
+            case .notice(let notice): path.append(notice)
+            case .messages: path.append(MessagesRoute())
+            }
+            AppRouter.shared.today = nil
+        }
     }
 }

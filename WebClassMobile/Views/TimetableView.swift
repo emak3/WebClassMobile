@@ -63,7 +63,7 @@ struct TimetableView: View {
         }) {
             if let selected {
                 LessonPanel(block: selected) { showsPanel = false } open: { item in
-                    leavePanel { if item.isMaterial { path.append(item) } else { model.start(item) } }
+                    leavePanel { if item.isMaterial || item.isForum { path.append(item) } else { model.start(item) } }
                 } openCourse: { leavePanel { path.append(selected.course) } }
             }
         }

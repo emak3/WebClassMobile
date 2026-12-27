@@ -27,6 +27,13 @@ struct MessagesView: View {
                                 Button("未読に戻す", systemImage: "envelope.badge") { Task { await markUnread(message) } }.tint(.blue)
                             }
                         }
+                        .swipeActions(edge: .trailing) {
+                            if box == .recyclebox {
+                                Button("元に戻す", systemImage: "arrow.uturn.backward") { Task { await move(message) } }.tint(.blue)
+                            } else {
+                                Button("ごみ箱に入れる", systemImage: "trash", role: .destructive) { Task { await move(message) } }
+                            }
+                        }
                 }
                 if let error, !messages.isEmpty {
                     Text(error).foregroundStyle(.secondary)
@@ -97,6 +104,14 @@ struct MessagesView: View {
             if !(error is CancellationError) { self.error = error.localizedDescription }
         }
         isLoading = false
+    }
+
+    /// ごみ箱に入れるか、元に戻す
+    private func move(_ message: Message) async {
+        do {
+            if box == .recyclebox { try await model.client.restore(message.id) } else { try await model.client.moveToTrash(message.id, from: box) }
+        } catch { model.errorMessage = error.localizedDescription }
+        await load(1)
     }
 
     private func markUnread(_ message: Message) async {
@@ -186,7 +201,7 @@ struct MessageView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("その他", systemImage: "ellipsis") {
-                    Button("削除や転送", systemImage: "folder") { model.open(web) }
+                    Button("WebClass のページを表示", systemImage: "safari") { model.open(web) }
                 }
             }
             if let reply = document?.reply, !reply.isEmpty {
@@ -224,7 +239,7 @@ struct MessageView: View {
 struct FileSheet: View {
     @Environment(\.dismiss) private var dismiss
     let file: Attachment
-    let web: WebTarget
+    let web: WebTarget?
 
     var body: some View {
         NavigationStack {

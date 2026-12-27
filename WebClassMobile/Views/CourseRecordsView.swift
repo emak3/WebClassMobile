@@ -15,7 +15,7 @@ struct CourseAttendanceView: View {
             try await $0.attendance(course: tool.course.id)
         } content: { attendance in
             if attendance.records.isEmpty {
-                PlainPageContent(tool: tool, page: "attendance", content: attendance.page)
+                PlainPageContent(tool: tool, path: "course.php/\(tool.course.id)/attendance", content: attendance.page)
             } else {
                 content(attendance)
             }

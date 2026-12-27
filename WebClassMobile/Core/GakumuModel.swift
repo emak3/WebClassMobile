@@ -108,7 +108,7 @@ final class GakumuModel {
     @ObservationIgnored private var records: [String: [AttendanceRecord]] = [:]
     @ObservationIgnored private var generation = 0
     /// 保存した ID とパスワードで自動ログインするか
-    private(set) var savesLogin = GakumuCredential.load() != nil
+    private(set) var savesLogin = SavedLogin.load(.gakumu) != nil
     /// 自動ログインの途中
     private(set) var isReconnecting = false
     /// 保存した情報が受け付けられず、自動ログインをやめた理由
@@ -126,7 +126,7 @@ final class GakumuModel {
         guard !isDemo else { return }
         let before = (hasContent, savesLogin)
         if !hasContent, let data = try? Data(contentsOf: Self.cacheURL), let saved = try? JSONDecoder().decode(GakumuCache.self, from: data) { cache = saved }
-        if !savesLogin { savesLogin = GakumuCredential.load() != nil }
+        if !savesLogin { savesLogin = SavedLogin.load(.gakumu) != nil }
         if before != (hasContent, savesLogin) { session += 1 }
     }
 
@@ -144,7 +144,7 @@ final class GakumuModel {
     /// `saves` なら、ログインできた ID とパスワードをキーチェーンに保存する。保存に失敗したときだけ false を返す
     @discardableResult
     func signIn(user: String, password: String, saves: Bool = false) async throws -> Bool {
-        let site = GakumuSite.root.absoluteString
+        let login = SavedLogin(.gakumu, user: user, password: password)
         let notice = try await client.call(GakumuNotice.self, GakumuScripts.login, ["user": user, "password": password])
         cache.notice = notice
         auth = .signedIn
@@ -152,13 +152,13 @@ final class GakumuModel {
         save()
         reconnectError = nil
         guard saves else { forgetLogin(); return true }
-        savesLogin = GakumuCredential(site: site, user: user, password: password).save()
+        savesLogin = login.save(.gakumu)
         return savesLogin
     }
 
     /// 保存した ID とパスワードを消す。今のログインはそのまま続く
     func forgetLogin() {
-        GakumuCredential.delete()
+        SavedLogin.delete(.gakumu)
         savesLogin = false
     }
 
@@ -166,7 +166,7 @@ final class GakumuModel {
     /// 保存していないときや、受け付けられなかったときは false
     private func reconnect() async throws -> Bool {
         if let reconnecting { return try await reconnecting.value }
-        guard retryAfter < .now, let saved = GakumuCredential.load() else { return false }
+        guard retryAfter < .now, let saved = SavedLogin.load(.gakumu) else { return false }
         let current = generation
         let task = Task { () throws -> Bool in
             do {
@@ -216,7 +216,7 @@ final class GakumuModel {
     func addressChanged() {
         client.reset()
         if auth == .signedOut { auth = .unknown }
-        savesLogin = GakumuCredential.load() != nil
+        savesLogin = SavedLogin.load(.gakumu) != nil
         session += 1
     }
 

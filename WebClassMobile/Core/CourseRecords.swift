@@ -63,7 +63,7 @@ struct CourseAttendance: Decodable {
     let page: PlainPage
 }
 
-struct TimelinePost: Decodable, Hashable {
+struct TimelinePost: Codable, Hashable {
     let author, date, day: String
     let body: [TextRun]
     let images: [Attachment]

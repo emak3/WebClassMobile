@@ -26,6 +26,7 @@ final class School {
         store.set(webClass.absoluteString, forKey: Self.webClassKey)
         store.set(gakumu?.absoluteString, forKey: Self.gakumuKey)
         store.set(usesSSO, forKey: Self.ssoKey)
+        WebClassLogin.shared.reload()
     }
 
     /// ログインページなど、WebClass のどのページのアドレスからでも入口を求める

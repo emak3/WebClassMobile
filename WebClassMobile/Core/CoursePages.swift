@@ -3,13 +3,13 @@ import UniformTypeIdentifiers
 
 // メッセージと、コースの成績・提出物・ノートなど。どれも WebClass のページを裏で読み、必要な部分だけを取り出す
 
-enum MessageBox: String, CaseIterable, Identifiable {
+enum MessageBox: String, CaseIterable, Identifiable, Codable {
     case inbox, outbox, recyclebox
     var id: String { rawValue }
     var title: String { switch self { case .inbox: "受信"; case .outbox: "送信済み"; case .recyclebox: "ごみ箱" } }
 }
 
-struct Message: Decodable, Hashable, Identifiable {
+struct Message: Codable, Hashable, Identifiable {
     let id, course, person, subject, date: String
     let unread, hasAttachment: Bool
 
@@ -106,6 +106,20 @@ extension WebClassClient {
 
     func markUnread(_ id: String) async throws {
         _ = try await read(Bool.self, Scripts.markUnread, ["path": box(.inbox, course: nil), "id": id], retries: false)
+    }
+
+    /// 一覧の「削除」。確認のページで一度だけ進め、一覧から消えたかを確かめる。ごみ箱に移るだけで、消えはしない
+    func moveToTrash(_ id: String, from kind: MessageBox) async throws {
+        guard kind != .recyclebox else { return }
+        try await move(id, in: kind, button: "COMFIRM_SELECTED")
+    }
+    /// ごみ箱から元の箱に戻す
+    func restore(_ id: String) async throws { try await move(id, in: .recyclebox, button: "RETURN_SELECTED") }
+
+    private func move(_ id: String, in kind: MessageBox, button: String) async throws {
+        guard try await read(Bool.self, Scripts.moveMessage, ["path": box(kind, course: nil), "id": id, "button": button], retries: false) else {
+            throw ClientError.rejected("WebClass で変更できたか確認できませんでした。一覧を更新して確かめてください。")
+        }
     }
 
     func draft(path: String) async throws -> MessageDraft {
@@ -225,6 +239,27 @@ extension Scripts {
     form.append('id[]', id); form.append('RESET_UNREADFLAG', '1');
     await load(path, { method: 'POST', body: form });
     return 'true';
+    """
+
+    /// arguments: path, id, button。確認のページが返ってきたら、同じメッセージについての「削除」か「はい」だけを押す
+    static let moveMessage = fetching + rows + """
+    const has = async () => readRows(await load(path)).some(m => m.id === id);
+    if (!await has()) return 'false';
+    const data = new URLSearchParams(); data.append('id[]', id); data.append(button, '1');
+    const page = await load(path, { method: 'POST', body: data });
+    if (!page.querySelector('#MsgListTable input[name="id[]"]:not([type=hidden])') || page.querySelector('[name*="DELETE"]')) {
+      for (const form of page.querySelectorAll('form')) {
+        const ids = [...form.querySelectorAll('[name="id[]"]')].map(e => e.value);
+        const go = [...form.querySelectorAll('button, input[type=submit]')].find(b => /^(削除(する)?|はい|OK|実行)$/i.test(tx(b) || b.value || '') && b.name !== button);
+        if (!go || ids.length !== 1 || ids[0] !== id) continue;
+        const next = new URLSearchParams(new FormData(form));
+        if (!next.getAll('id[]').includes(id)) next.append('id[]', id);
+        if (go.name) next.set(go.name, go.value || '1');
+        await load(new URL(form.getAttribute('action') || path, new URL(path, location.href)).href, { method: 'POST', body: next });
+        break;
+      }
+    }
+    return String(!await has());
     """
 
     static let draft = fetching + """

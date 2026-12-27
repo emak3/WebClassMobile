@@ -136,6 +136,7 @@ struct CourseItem: Codable, Hashable, Identifiable {
 
     var id: String { "\(courseID)|\(folder)|\(title)|\(href)" }
     var isMaterial: Bool { category.contains("資料") }
+    var isForum: Bool { (category.contains("掲示板") || category.contains("会議")) && contentsID != nil }
     /// 資料と掲示板を除き、締切があるか未提出とわかっている教材を「課題」とみなす
     var isTask: Bool { !isMaterial && !category.contains("掲示板") && (end != nil || status == .pending) }
     /// WebClass 側にリンクがない教材(公開期間外など)は開けない

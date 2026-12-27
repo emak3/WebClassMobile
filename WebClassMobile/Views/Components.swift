@@ -19,13 +19,15 @@ struct MarkedText: View {
 /// 先生と教室のような短い事実を、記号でつながずに間隔を空けて並べる。入りきらなければ縦に並べる
 struct FactLine: View {
     let facts: [String]
-    init(_ facts: [String]) { self.facts = facts.filter { !$0.isEmpty } }
+    /// 検索で目立たせる語
+    let words: [String]
+    init(_ facts: [String], words: [String] = []) { (self.facts, self.words) = (facts.filter { !$0.isEmpty }, words) }
 
     var body: some View {
         if !facts.isEmpty {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) { ForEach(facts, id: \.self) { Text($0).lineLimit(1) } }
-                VStack(alignment: .leading, spacing: 2) { ForEach(facts, id: \.self) { Text($0) } }
+                HStack(spacing: 12) { ForEach(facts, id: \.self) { Text($0.highlighted(words)).lineLimit(1) } }
+                VStack(alignment: .leading, spacing: 2) { ForEach(facts, id: \.self) { Text($0.highlighted(words)) } }
             }
             .font(.subheadline).foregroundStyle(.secondary)
         }
@@ -96,7 +98,7 @@ struct RowLayout<Main: View, Detail: View>: View {
     }
 }
 
-/// 資料、レポート、テストなどはアプリの画面で、掲示板などは WebClass のページで開く
+/// 資料と掲示板は次の画面に進み、レポートやテストは専用の画面で開く
 struct ItemLink<Content: View>: View {
     @Environment(AppModel.self) private var model
     let item: CourseItem
@@ -104,7 +106,7 @@ struct ItemLink<Content: View>: View {
 
     var body: some View {
         Group {
-            if item.isMaterial, item.canOpen {
+            if item.isMaterial || item.isForum, item.canOpen {
                 NavigationLink(value: item) { content }
             } else {
                 Button { model.start(item) } label: { content }
@@ -161,14 +163,16 @@ struct TaskRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let item: CourseItem
     var showsDate = true
+    /// 検索で目立たせる語
+    var words: [String] = []
 
     var body: some View {
         ItemLink(item: item) {
             HStack(spacing: 12) {
                 RowLayout {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title)
-                        Text(item.courseName.shortCourseName).font(.subheadline).foregroundStyle(.secondary)
+                        Text(item.title.highlighted(words))
+                        Text(item.courseName.shortCourseName.highlighted(words)).font(.subheadline).foregroundStyle(.secondary)
                         if item.isUpcoming(), let start = item.start {
                             Text("\(start.jpDay)から受付").font(.subheadline).foregroundStyle(.secondary)
                         }
@@ -402,7 +406,8 @@ extension View {
 
     func courseDestination() -> some View {
         navigationDestination(for: Course.self) { CourseView(course: $0) }
-            .navigationDestination(for: CourseItem.self) { MaterialView(item: $0) }
+            .navigationDestination(for: CourseItem.self) { if $0.isForum { ForumView(item: $0) } else { MaterialView(item: $0) } }
+            .navigationDestination(for: ForumTopicRoute.self) { ForumTopicView(route: $0) }
             .navigationDestination(for: MaterialPageRoute.self) { MaterialPageView(item: $0.item, page: $0.page, title: $0.title) }
             .navigationDestination(for: CourseTools.self) { CourseToolsView(course: $0.course) }
             .navigationDestination(for: CourseTool.self) { CourseToolView(tool: $0) }
