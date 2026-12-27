@@ -47,6 +47,7 @@ struct NotificationSettingsView: View {
                         NavigationLink { WebClassLoginView() } label: {
                             LabeledContent("自動ログイン", value: !login.isSaved ? "オフ" : login.problem == nil ? "オン" : "停止中")
                         }
+                        if !Signal.isAvailable { NavigationLink("確認の回数を増やす") { AutomationGuideView() } }
                     } header: { Text("裏での確認") } footer: {
                         if !login.isSaved { Text("オンにすると、WebClass のログインが切れても確認を続けられます。") }
                     }

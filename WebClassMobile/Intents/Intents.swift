@@ -112,6 +112,24 @@ struct CheckAttendanceIntent: AppIntent {
     }
 }
 
+/// ショートカットのオートメーションから動かし、新しいものがあれば通知する。続けて動くことがあるので、成功しても何も表示しない
+struct CheckNewItemsIntent: AppIntent {
+    static let title: LocalizedStringResource = "新着を確認"
+    static let description = IntentDescription("WebClass の新しい課題、お知らせ、メッセージ、採点を確認し、あれば通知します。アプリは開きません。")
+    /// ロック中も動かす。内容は返さず、通知の見え方は iPhone の設定に従う
+    static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
+
+    @MainActor func perform() async throws -> some IntentResult {
+        let notifier = Notifier.shared
+        await notifier.checkPermission()
+        guard notifier.settings.watches, !notifier.isDenied else { throw IntentFailure.other("先に WebClass の設定で、通知をオンにしてください。") }
+        guard School.shared.webClass != nil, UserDefaults.standard.bool(forKey: "hasSignedIn") else { throw IntentFailure.needsWebClass }
+        // よく使うアプリを開くたびに呼ばれても、学校のサーバーに負担をかけない
+        if (notifier.checkedAt ?? .distantPast).timeIntervalSinceNow < -600 { await notifier.check(.shared) }
+        return .result()
+    }
+}
+
 struct SearchSyllabusIntent: AppIntent {
     static let title: LocalizedStringResource = "シラバスを検索"
     static let description = IntentDescription("科目名でシラバスを検索します。")
