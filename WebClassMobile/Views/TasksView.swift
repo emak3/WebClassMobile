@@ -8,50 +8,16 @@ struct TasksView: View {
 
     @SceneStorage("taskFilter") private var filter = Filter.open
 
-    /// ほかの画面の一覧と同じ左右の余白。システムは幅の広い iPhone で 20pt を使う
-    @State private var margin: CGFloat = 16
-    /// 横のスクロールで見えている区分
-    @State private var shown: Filter?
-    /// 先頭より下までスクロールしてある区分
-    @State private var scrolled: Set<Filter> = []
-
     var body: some View {
         NavigationStack {
-            ScrollView(.horizontal) {
-                HStack(spacing: 0) {
-                    ForEach(Filter.allCases) { page in
-                        TaskList(filter: page, margin: margin)
-                            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 1 } action: { _, isScrolled in
-                                if isScrolled { scrolled.insert(page) } else { scrolled.remove(page) }
-                            }
-                            .containerRelativeFrame(.horizontal)
-                            .id(page)
+            SwipePages(title: "表示する課題", selection: $filter) { TaskList(filter: $0) }
+                .navigationTitle("課題")
+                .toolbarTitleDisplayMode(.inlineLarge)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink { CourseStatusView() } label: { Label("実施状況", systemImage: "list.bullet.clipboard") }
                     }
                 }
-                .scrollTargetLayout()
-            }
-            .scrollTargetBehavior(.paging)
-            .scrollIndicators(.hidden)
-            // 横のスクロールがあると上の帯が常に出るので、ほかの画面と同じく、行が下に入ったときだけ出す
-            .scrollEdgeEffectHidden(!scrolled.contains(filter), for: .top)
-            .scrollPosition(id: $shown)
-            // 前回選んだ区分を復元したときも、その一覧から見せる
-            .onAppear { shown = filter }
-            .onChange(of: filter) { _, page in if shown != page { withAnimation { shown = page } } }
-            .onChange(of: shown) { _, page in if let page { filter = page } }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { margin = $0 >= 414 ? 20 : 16 }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("課題")
-            .toolbarTitleDisplayMode(.inlineLarge)
-            .safeAreaBar(edge: .top) {
-                Picker("表示する課題", selection: $filter) {
-                    ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 480)
-                .padding(.horizontal, margin)
-                .padding(.bottom, 8)
-            }
         }
     }
 }
@@ -60,7 +26,6 @@ struct TasksView: View {
 private struct TaskList: View {
     @Environment(AppModel.self) private var model
     let filter: TasksView.Filter
-    let margin: CGFloat
 
     private var items: [CourseItem] {
         switch filter {
@@ -101,8 +66,6 @@ private struct TaskList: View {
             }
         }
         .headerProminence(.increased)
-        // 横に並べた一覧では標準の余白が半分になるので、ほかの画面とそろえる
-        .contentMargins(.horizontal, margin, for: .scrollContent)
         .stateOverlay {
             if items.isEmpty, model.syncProgress == nil {
                 ContentUnavailableView("\(filter.rawValue)の課題はありません", systemImage: "checkmark.circle",

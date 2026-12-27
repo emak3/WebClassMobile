@@ -66,14 +66,82 @@ struct CourseAttendance: Decodable {
 struct TimelinePost: Decodable, Hashable {
     let author, date, day: String
     let body: [TextRun]
+    let images: [Attachment]
+    /// 動画や音声など、WebClass のページで見るもの
     let hasMedia: Bool
 
+    var posted: Date? {
+        guard let match = date.wholeMatch(of: /(\d{4})\/(\d{2})\/(\d{2}) (\d{1,2}):(\d{2})/) else { return nil }
+        return Calendar(identifier: .gregorian).date(from: DateComponents(
+            year: Int(match.1), month: Int(match.2), day: Int(match.3), hour: Int(match.4), minute: Int(match.5)))
+    }
+    /// 「12月」。今年でなければ「2025年12月」
+    var month: String {
+        guard let posted else { return "" }
+        let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: posted)
+        let isThisYear = Calendar(identifier: .gregorian).isDate(posted, equalTo: .now, toGranularity: .year)
+        return (isThisYear ? "" : "\(parts.year ?? 0)年") + "\(parts.month ?? 0)月"
+    }
+    /// 月の見出しの下で使う「19日(土) 12:06」
+    var dayText: String {
+        guard let posted else { return date.isEmpty ? day : date }
+        return posted.formatted(Date.FormatStyle(locale: Locale(identifier: "ja_JP")).day().weekday(.abbreviated)) + " " + posted.jpTime
+    }
     var dateText: String {
-        guard let match = date.wholeMatch(of: /(\d{4})\/(\d{2})\/(\d{2}) (\d{1,2}):(\d{2})/), let year = Int(match.1),
-              let value = Calendar(identifier: .gregorian).date(from: DateComponents(
-                year: year, month: Int(match.2), day: Int(match.3), hour: Int(match.4), minute: Int(match.5))) else { return date.isEmpty ? day : date }
-        // 今年でなければ年も添える
-        return (Calendar(identifier: .gregorian).isDate(value, equalTo: .now, toGranularity: .year) ? "" : "\(year)年") + value.jpDateTime
+        guard let posted else { return date.isEmpty ? day : date }
+        let isThisYear = Calendar(identifier: .gregorian).isDate(posted, equalTo: .now, toGranularity: .year)
+        return (isThisYear ? "" : posted.formatted(Date.FormatStyle(locale: Locale(identifier: "ja_JP")).year())) + posted.jpDateTime
+    }
+
+    struct Part: Hashable {
+        let title: String
+        var body: [TextRun]
+    }
+
+    /// 最初の行を題名にする。長い行は、最初の文だけを使う
+    var title: String {
+        let line = lines.first?.map(\.text).joined().trimmingCharacters(in: .whitespaces) ?? ""
+        guard line.count > 40, let stop = line.firstIndex(of: "。") else { return line }
+        return String(line[...stop])
+    }
+    /// 題名に入らなかった文章。一覧で2行だけ見せる
+    var preview: String {
+        String(body.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines).dropFirst(title.count))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+    /// 一覧では見せきれない内容があるか
+    var hasMore: Bool {
+        !preview.isEmpty || hasMedia || !images.isEmpty || body.contains { $0.href != nil || $0.text.contains("://") }
+    }
+    /// 「【出欠席】」だけの行を見出しにして分けた本文。題名が1行目と同じなら、本文では繰り返さない
+    var parts: [Part] {
+        let first = lines.first?.map(\.text).joined().trimmingCharacters(in: .whitespaces) ?? ""
+        let hasLink = lines.first?.contains { $0.href != nil || $0.text.contains("://") } ?? false
+        var result = [Part(title: "", body: [])]
+        for line in title == first && !hasLink ? Array(lines.dropFirst()) : lines {
+            let text = line.map(\.text).joined().trimmingCharacters(in: .whitespaces)
+            if let match = text.wholeMatch(of: /[【\[［〔]([^】\]］〕]{1,30})[】\]］〕]/) {
+                result.append(Part(title: String(match.1), body: []))
+            } else {
+                result[result.count - 1].body += line + [TextRun(text: "\n", href: nil)]
+            }
+        }
+        return result.compactMap { part in
+            var part = part
+            while let run = part.body.first, run.text.allSatisfy(\.isWhitespace) { part.body.removeFirst() }
+            while let run = part.body.last, run.text.allSatisfy(\.isWhitespace) { part.body.removeLast() }
+            return part.body.isEmpty && part.title.isEmpty ? nil : part
+        }
+    }
+    /// 1行ずつに分けた本文。始めの空行は除く
+    private var lines: [[TextRun]] {
+        let all: [[TextRun]] = body.reduce(into: [[]]) { result, run in
+            for (index, piece) in run.text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                if index > 0 { result.append([]) }
+                if !piece.isEmpty { result[result.count - 1].append(TextRun(text: String(piece), href: run.href)) }
+            }
+        }
+        return Array(all.drop { $0.allSatisfy { $0.text.allSatisfy(\.isWhitespace) } })
     }
 }
 
@@ -128,8 +196,10 @@ extension Scripts {
       if (runs.length) runs[runs.length - 1].text = runs[runs.length - 1].text.trimEnd();
       // 行の頭に残る空白と、3行以上の空きを詰める
       for (const r of runs) r.text = r.text.replace(/\\n +/g, '\\n').replace(/\\n{3,}/g, '\\n\\n');
-      return { author: stamp ? stamp[1].trim() : '', date: stamp ? stamp[2] : '', day: spans[0] || '', body: runs, hasMedia: !!body.querySelector('img, video, audio, iframe, object, embed') };
-    }).filter(p => p.body.length || p.hasMedia);
+      return { author: stamp ? stamp[1].trim() : '', date: stamp ? stamp[2] : '', day: spans[0] || '', body: runs,
+        images: [...body.querySelectorAll('img')].filter(e => /^https?:/.test(e.src)).map((e, i) => ({ name: e.alt.trim() || '画像' + (i + 1), url: e.src })),
+        hasMedia: !!body.querySelector('video, audio, iframe, object, embed') };
+    }).filter(p => p.body.length || p.images.length || p.hasMedia);
     return JSON.stringify({ exists, busy, hasMore: !!more, canWrite: !!area && !area.disabled && !/書き込みできません/.test(area.placeholder), posts });
     """
 

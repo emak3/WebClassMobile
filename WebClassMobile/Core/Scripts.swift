@@ -412,29 +412,43 @@ enum Scripts {
     };
     // 「1.」や「ア」のように、番号だけで中身のない選択肢
     const bare = s => /^[(（]?([0-9]{1,2}|[A-Za-zア-コ①-⑳])[)）.、:]?$/.test(s);
+    // 選択肢や回答欄に添えられた図と音声
+    const hasMedia = n => [...n.querySelectorAll(media)].some(e => !e.closest(mathSel));
+    const pics = new Map(), used = new Set();
+    const grab = (e, box) => {
+      const g = pick(box, true);
+      if (g.other || g.list.some(m => m.kind !== 'image' && m.kind !== 'audio')) return false;
+      pics.set(e, (pics.get(e) || []).concat(g.list));
+      g.nodes.forEach(([n]) => used.add(n));
+      return true;
+    };
     // 選択肢の文字。その入力だけを含む一番近い枠から読む
     const label = e => {
       const tied = e.id && answerDoc.querySelector('label[for="' + CSS.escape(e.id) + '"]');
       let box = tied || e.closest('label');
-      if (!box || !tx(box)) {
+      if (!box || !tx(box) && !hasMedia(box)) {
         box = null;
         for (let n = e.parentElement; n && n !== form; n = n.parentElement) {
           if (inputs(n).length > 1) break;
-          if (tx(n)) { box = n; break; }
+          if (tx(n) || hasMedia(n)) { box = n; break; }
         }
       }
       if (!box) return heading(e);
-      if ([...box.querySelectorAll(media)].some(e => !e.closest(mathSel))) return '';
+      if (hasMedia(box) && !grab(e, box)) return '';
       labels.add(box);
       const mark = tx(box);
-      if (!bare(mark)) return mark;
+      if (!bare(mark) || pics.has(e)) return mark;
       // 番号だけなら、選択肢の文は同じ行や隣のマスに分けて書かれている
       for (let n = e.parentElement; n && n !== form && !/^(TABLE|FIELDSET)$/.test(n.nodeName); n = n.parentElement) {
         if (inputs(n).length > 1) break;
-        if (tx(n) && tx(n) !== mark) { if (n.querySelector(media.replace(', math', ''))) return ''; labels.add(n); return [...n.childNodes].map(c => tx(c)).filter(Boolean).join(' '); }
+        if (tx(n) && (tx(n) !== mark || hasMedia(n))) { if (hasMedia(n) && !grab(e, n)) return ''; labels.add(n); return [...n.childNodes].map(c => tx(c)).filter(Boolean).join(' '); }
       }
       const cell = e.closest('td, th'), parts = [mark];
-      for (let c = cell && cell.nextElementSibling; c && !inputs(c).length; c = c.nextElementSibling) if (tx(c)) { parts.push(tx(c)); labels.add(c); }
+      for (let c = cell && cell.nextElementSibling; c && !inputs(c).length; c = c.nextElementSibling) if (tx(c) || hasMedia(c)) {
+        if (hasMedia(c) && !grab(e, c)) return '';
+        if (tx(c)) parts.push(tx(c));
+        labels.add(c);
+      }
       return parts.join(' ');
     };
     for (const e of form.elements) {
@@ -442,16 +456,16 @@ enum Scripts {
       if (!e.name || e.disabled || e.readOnly) { no('使えない回答欄がある'); continue; }
       if (e.type === 'radio' || e.type === 'checkbox') {
         const text = label(e);
-        if (!text) no('選択肢の文字を読み取れない');
+        if (!text && !pics.has(e)) no('選択肢の文字を読み取れない');
         const f = byName[e.name] || (byName[e.name] = { name: e.name, kind: e.type, options: [], values: [], minLength: null, maxLength: null, multiline: false });
         if (!f.options.length) fields.push(f);
         if (f.options.some(o => o.value === e.value)) no('選択肢を区別できない');
-        f.options.push({ value: e.value, label: text });
+        f.options.push({ value: e.value, label: text, media: pics.get(e) || [] });
         if (e.checked) f.values.push(e.value);
       } else if (e.type === 'select-one') {
         fields.push({ name: e.name, kind: 'select', values: [e.value], minLength: null, maxLength: null, multiline: false,
-          options: [...e.options].map(o => ({ value: o.value, label: tx(o) })) });
-      } else if (e.type === 'textarea' || e.type === 'text') {
+          options: [...e.options].map(o => ({ value: o.value, label: tx(o), media: [] })) });
+      } else if (/^(textarea|text|number|tel|email|url|search)$/.test(e.type)) {
         // 字数制限。属性にないときは、欄の近くの「字数制限 : 最小 100 文字, 最大 20000 文字」から読む
         const written = word => {
           for (let n = e.parentElement; n && inputs(n).length === 1; n = n.parentElement) {
@@ -462,7 +476,7 @@ enum Scripts {
           return null;
         };
         const limit = (k, word) => Number(e.dataset[k]) > 0 ? Number(e.dataset[k]) : written(word);
-        fields.push({ name: e.name, kind: 'text', options: [], values: [e.value], minLength: limit('minLength', '最小'), maxLength: limit('maxLength', '最大'), multiline: e.type === 'textarea' });
+        fields.push({ name: e.name, kind: 'text', options: [], values: [e.value], minLength: limit('minLength', '最小'), maxLength: limit('maxLength', '最大'), multiline: e.type === 'textarea', input: e.type });
       } else no('対応していない回答欄がある(' + e.type + ')');
     }
     // 一問一答で「解答チェック」を押した後のページ。正誤と選んだ答えが載り、正解と解説は隣の枠に入る
@@ -476,26 +490,31 @@ enum Scripts {
       const right = (key ? tx(key) : '').replace(/^正解は\\s*|\\s*です。?$/g, '').split(/\\s*[,、]\\s*/);
       const about = blocks.filter(b => b !== key && tx(b));
       const rowsOf = b => [...b.querySelectorAll('.seloptions tr')].map(r => ({
-        no: tx(r.querySelector('.prefix')).replace(/[.．]$/, ''), text: tx(r.querySelector('[class^=option-label]')), mine: !!tx(r.querySelector('.userSelect')) }));
+        no: tx(r.querySelector('.prefix')).replace(/[.．]$/, ''), text: tx(r.querySelector('[class^=option-label]')), box: r.querySelector('[class^=option-label]'), mine: !!tx(r.querySelector('.userSelect')) }));
       const mineBox = form.querySelector('.section1'), options = mineBox ? rowsOf(mineBox) : [];
       // 選択肢ごとの解説は、番号で選択肢と組にする
       const notes = about.length === 1 ? rowsOf(about[0]) : [], paired = options.length > 0 && notes.length === options.length;
       const known = options.length > 0 && right.every(n => options.some(o => o.no === n));
       const copy = mineBox && mineBox.cloneNode(true);
       if (copy) { copy.querySelectorAll('.point').forEach(e => e.remove()); if (copy.firstElementChild && tx(copy.firstElementChild) === '回答') copy.firstElementChild.remove(); }
-      const inside = [mineBox, ...about].filter(Boolean).map(pick);
-      if (options.some(o => !o.text) || inside.some(x => x.other)) no('結果に、アプリで表示できない図などがある');
+      for (const o of options) o.media = o.box ? pick(o.box).list : [];
+      const inside = [mineBox, ...about].filter(Boolean).map(b => pick(b));
+      // 選択肢の図は、その選択肢の行に出す
+      const extra = inside.flatMap(x => x.nodes).filter(([n]) => !options.some(o => o.box && o.box.contains(n))).map(([, m]) => m);
+      if (options.some(o => !o.text && !o.media.length) || inside.some(x => x.other)) no('結果に、アプリで表示できない図などがある');
       review = {
         mark: tx(verdict).replace(/^結果\\s*/, '').replace(/\\s*です。?$/, ''),
-        options: options.map((o, i) => ({ text: o.no + '. ' + o.text, isMine: o.mine, isCorrect: known && right.includes(o.no), note: paired ? notes[i].text : '' })),
-        mine: options.length ? [] : rich(copy), correct: known || !key ? '' : right.join('、'),
-        note: paired ? [] : about.flatMap((b, i) => [...(i ? [{ text: '\\n', href: null }] : []), ...rich(b)]), media: inside.flatMap(x => x.list)
+        options: options.map((o, i) => ({ text: o.no + '. ' + o.text, isMine: o.mine, isCorrect: known && right.includes(o.no), note: paired ? notes[i].text : '', media: o.media })),
+        mine: options.length ? [] : rich(copy), correct: known || !key ? '' : rich(key).map(r => r.text).join('').trim().replace(/^正解は\\s*/, '').replace(/\\s*です。?$/, ''),
+        note: paired ? [] : about.flatMap((b, i) => [...(i ? [{ text: '\\n', href: null }] : []), ...rich(b)]),
+        media: extra.filter((m, i) => extra.findIndex(x => x.url === m.url) === i)
       };
     }
     // 同じ名前の欄が複数あると、どれに入れるか決められない
     if (!fields.length && !review) no('回答欄が見つからない');
     if (new Set(fields.map(f => f.name)).size !== fields.length) no('回答欄を区別できない');
-    if ([...form.querySelectorAll(media)].some(e => !e.closest(mathSel))) no('回答欄に画像や音声がある');
+    const added = review ? { nodes: [], other: '' } : pick(form, true), laid = [];
+    if (added.other) no('回答欄に、アプリで表示できない図などがある(' + added.other + ')');
     // 説明文と回答欄を、ページに書かれた順に並べる
     const placed = new Set(), sets = [...form.querySelectorAll('fieldset[id^=QF_]')];
     let line = '';
@@ -517,6 +536,8 @@ enum Scripts {
         if (!placed.has(f.name)) { flush(); placed.add(f.name); layout.push({ text: null, field: f.name }); }
         return;
       }
+      const own = added.nodes.find(([e]) => e === n);
+      if (own && !used.has(n)) { flush(); laid.push(n); layout.push({ text: null, field: null, media: own[1] }); return; }
       if (heads.has(n)) return;
       if (n.matches('.textLengthInfo, .hint, button, script, style, select, textarea, input')) return;
       if (labels.has(n)) { n.querySelectorAll('input').forEach(walk); return; }
@@ -537,6 +558,7 @@ enum Scripts {
     }
     for (const s of sets) { walk(s); flush(); }
     if (placed.size !== fields.length) no('回答欄の並びを読み取れない');
+    if (added.nodes.some(([n]) => !used.has(n) && !laid.some(e => e.contains(n)))) no('回答欄の外に図や音声がある');
     // 選択肢の番号と文が離れて書かれているとき。番号が順に並び、すぐ後の文の数と同じときだけ組にする
     const order = s => {
       const c = s.replace(/[(（)）.、:]/g, '');
@@ -545,7 +567,7 @@ enum Scripts {
       return 0;
     };
     for (const f of fields) {
-      if (f.kind !== 'radio' && f.kind !== 'checkbox' || f.options.length < 2 || !f.options.every((o, i) => bare(o.label) && order(o.label) === i + 1)) continue;
+      if (f.kind !== 'radio' && f.kind !== 'checkbox' || f.options.length < 2 || f.options.some(o => o.media.length) || !f.options.every((o, i) => bare(o.label) && order(o.label) === i + 1)) continue;
       const at = layout.findIndex(p => p.field === f.name);
       let end = at + 1;
       while (end < layout.length && layout[end].text) end++;
@@ -590,8 +612,8 @@ enum Scripts {
 
     /// 問題に添えられた音声と画像。それ以外の埋め込みがあれば other を立てる
     private static let media = """
-    const pick = root => {
-      const list = [], seen = new Set();
+    const pick = (root, inForm) => {
+      const list = [], seen = new Set(), nodes = [];
       // ページの末尾に置かれた、見えない部品は数えない
       const all = s => [...root.querySelectorAll(s)].filter(e => !e.closest('[data-v-app], [hidden], [style*="display: none"], [style*="display:none"]') && !e.closest(mathSel));
       // 数式の部品などは、大きさのない図をページに置く。見えているものだけを数える
@@ -601,10 +623,12 @@ enum Scripts {
         const r = e.getBoundingClientRect(), s = root.ownerDocument.defaultView.getComputedStyle(e);
         return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.opacity !== '0';
       };
-      const odd = all('canvas, math, svg, input:not([type=hidden]), textarea, select').find(seen1);
+      const odd = all('canvas, math, svg' + (inForm ? '' : ', input:not([type=hidden]), textarea, select')).find(seen1);
       let other = odd ? odd.nodeName.toLowerCase() : '';
-      const add = (kind, url) => { if (url && !seen.has(url)) { seen.add(url); list.push({ kind, url }); } };
+      let at = null;
+      const add = (kind, url) => { if (!url) return; nodes.push([at, { kind, url }]); if (!seen.has(url)) { seen.add(url); list.push({ kind, url }); } };
       for (const e of all('img, embed, object, audio, video, iframe')) {
+        at = e;
         const inner = e.querySelector('source[src]');
         const raw = e.getAttribute('src') || e.getAttribute('data') || (inner && inner.getAttribute('src'));
         if (!raw || /^data:/.test(raw)) { if (!e.closest('object, audio, video') || e.tagName === 'OBJECT') other = other || e.nodeName.toLowerCase(); continue; }
@@ -615,7 +639,7 @@ enum Scripts {
         else if (e.tagName === 'IFRAME' && /^https?:/.test(url)) { if (seen1(e)) add('embed', url); }
         else other = other || e.nodeName.toLowerCase();
       }
-      return { list, other };
+      return { list, other, nodes };
     };
     """
 
@@ -627,7 +651,7 @@ enum Scripts {
       const v = e.name && answers[e.name];
       if (!v) continue;
       if (e.type === 'radio' || e.type === 'checkbox') e.checked = v.includes(e.value);
-      else if (/^(textarea|text|select-one)$/.test(e.type)) e.value = v.length ? v[0] : '';
+      else if (/^(textarea|text|number|tel|email|url|search|select-one)$/.test(e.type)) e.value = v.length ? v[0] : '';
       else continue;
       e.dispatchEvent(new w.Event('input', { bubbles: true }));
       e.dispatchEvent(new w.Event('change', { bubbles: true }));

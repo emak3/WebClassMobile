@@ -248,9 +248,9 @@ struct QuizView: View {
                 ListHeader("問 \(page.page)") { if !page.points.isEmpty { Text("\(page.points)点") } }
             }
             ForEach(page.rows, id: \.field.id) { row in
-                answer(row.field, caption: row.caption, title: row.field == page.fields.first ? "回答" : "")
+                answer(row.field, lead: row.lead, title: row.field == page.fields.first ? "回答" : "")
             }
-            if !page.closing.isEmpty { Section { RichText(page.closing) } }
+            if !page.closing.isEmpty { Section { leads(page.closing) } }
         }
         .tightTop()
         .headerProminence(.increased)
@@ -280,7 +280,7 @@ struct QuizView: View {
             if !review.options.isEmpty {
                 Section("選択肢") {
                     ForEach(review.options, id: \.self) {
-                        ChoiceRow(choice: .init(text: $0.text, isMine: $0.isMine, isCorrect: $0.isCorrect), note: $0.note)
+                        ChoiceRow(choice: .init(text: $0.text, isMine: $0.isMine, isCorrect: $0.isCorrect), note: $0.note, media: $0.media, client: session.client)
                     }
                 }
             }
@@ -315,14 +315,15 @@ struct QuizView: View {
         .padding(.bottom, 8)
     }
 
-    @ViewBuilder private func answer(_ field: QuizField, caption: String, title: String) -> some View {
+    @ViewBuilder private func answer(_ field: QuizField, lead: [QuizPage.Lead], title: String) -> some View {
         let values = session.answers[field.name] ?? []
         switch field.kind {
         case .text:
             Section {
-                if !caption.isEmpty { RichText(caption) }
+                leads(lead)
                 TextField("回答を入力", text: text(field), axis: .vertical)
                     .lineLimit((field.multiline ? 4 : 1)...)
+                    .keyboardType(field.keyboard)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($typing, equals: field.name)
@@ -333,18 +334,23 @@ struct QuizView: View {
             }
         case .radio, .checkbox:
             Section {
-                if !caption.isEmpty { RichText(caption) }
+                leads(lead)
                 ForEach(field.options, id: \.self) { option in
                     let chosen = values.contains(option.value)
                     Button { choose(option.value, in: field) } label: {
                         HStack {
-                            RichText(option.label).foregroundStyle(Color.primary)
+                            VStack(alignment: .leading, spacing: 8) {
+                                if !option.label.isEmpty { RichText(option.label).foregroundStyle(Color.primary) }
+                                // 音声は選ぶボタンと重ならないよう、下の行に出す
+                                ForEach(option.media.filter { $0.kind == .image }, id: \.self) { QuizMediaView(client: session.client, media: $0) }
+                            }
                             Spacer()
                             if chosen { OpticalSymbol("checkmark").fontWeight(.semibold) }
                         }
                         .contentShape(.rect)
                     }
                     .accessibilityAddTraits(chosen ? .isSelected : [])
+                    ForEach(option.media.filter { $0.kind != .image }, id: \.self) { QuizMediaView(client: session.client, media: $0) }
                 }
             } header: {
                 if !title.isEmpty || field.kind == .checkbox {
@@ -353,10 +359,19 @@ struct QuizView: View {
             }
         case .select:
             Section {
-                if !caption.isEmpty { RichText(caption) }
+                leads(lead)
                 Picker("回答", selection: text(field)) {
                     ForEach(field.options, id: \.self) { Text($0.label.isEmpty ? "未選択" : $0.label.plainMath).tag($0.value) }
                 }
+            }
+        }
+    }
+
+    private func leads(_ leads: [QuizPage.Lead]) -> some View {
+        ForEach(Array(leads.enumerated()), id: \.offset) { _, lead in
+            switch lead {
+            case .text(let text): RichText(text)
+            case .media(let media): QuizMediaView(client: session.client, media: media)
             }
         }
     }
@@ -504,6 +519,9 @@ private struct QuizSolution: View {
                 } else {
                     ForEach(item.answer.solutions, id: \.self) { part in
                         Section(part.title) { RichText(part.text) }
+                    }
+                    if item.answer.isDisclosed, session.page?.fields.contains(where: { $0.kind == .radio || $0.kind == .checkbox }) == true {
+                        Section {} footer: { MarkedText("選択肢の番号は前回のものです。今の並びと違うことがあります。", symbol: "exclamationmark.triangle.fill", color: .orange) }
                     }
                 }
                 if let mine = item.answer.mine {
@@ -706,15 +724,31 @@ private struct ChoiceRow: View {
     let choice: QuizAnswer.Choice
     /// この選択肢についての解説
     var note = ""
+    /// 選択肢に添えられた図や音声
+    var media: [QuizMedia] = []
+    var client: WebClassClient?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             RichText(choice.text)
+            if let client { ForEach(media, id: \.self) { QuizMediaView(client: client, media: $0) } }
             if choice.isCorrect { MarkedText(choice.isMine ? "正解、自分の回答" : "正解", symbol: "checkmark.circle.fill", color: .green).font(.subheadline) }
             else if choice.isMine { MarkedText("自分の回答", symbol: "person.crop.circle", color: .secondary).font(.subheadline) }
             if !note.isEmpty { RichText(note).font(.subheadline).foregroundStyle(.secondary) }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: media.isEmpty ? .combine : .contain)
+    }
+}
+
+private extension QuizField {
+    var keyboard: UIKeyboardType {
+        switch input {
+        case "number": .numbersAndPunctuation
+        case "tel": .phonePad
+        case "email": .emailAddress
+        case "url": .URL
+        default: .default
+        }
     }
 }
 

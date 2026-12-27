@@ -38,6 +38,8 @@ final class AppModel {
     @ObservationIgnored private var generation = 0
     /// この起動中に学期を切り替えたか
     @ObservationIgnored private var changedTerm = false
+    /// 確認の途中で学期が変わり、終わった後にもう一度確認するか
+    @ObservationIgnored private var syncsAgain = false
 
     private static let cacheURL = URL.applicationSupportDirectory.appending(path: "snapshot.json")
 
@@ -128,6 +130,7 @@ final class AppModel {
     func signOut() async {
         generation += 1
         changedTerm = false
+        syncsAgain = false
         syncProgress = nil
         if !isDemo { await client.signOut() }
         try? FileManager.default.removeItem(at: Self.cacheURL)
@@ -162,7 +165,7 @@ final class AppModel {
         guard !isDemo else { return }
         changedTerm = true
         await loadHome { try await self.client.selectTerm(year: year, semester: semester) }
-        startSync()
+        if syncProgress == nil { startSync() } else { syncsAgain = true }
     }
 
     private func loadHome(_ load: () async throws -> HomePage) async {
@@ -242,6 +245,10 @@ final class AppModel {
             guard current == generation else { return }
             syncProgress = nil
             save()
+            if syncsAgain {
+                syncsAgain = false
+                startSync()
+            }
         }
     }
 

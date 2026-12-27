@@ -64,7 +64,6 @@ struct SettingsView: View {
                 }
                 if !model.isDemo {
                     Section {
-                        web("課題実施状況一覧", "ip_mods.php/plugin/score_summary_table/dashboard?returnMenu=1")
                         web("参加可能なコース", "index.php/courses/")
                         web("アカウント情報", "user.php/config")
                         web("WebClass のマニュアル", "user.php/manual")

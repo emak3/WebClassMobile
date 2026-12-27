@@ -24,9 +24,8 @@ struct CourseToolsView: View {
             }
             Section("そのほか") {
                 web("出題分野ごとの成績", "chart.pie", "course.php/\(course.id)/area-score")
-                web("テスト結果", "checklist", "reslt_frame.php")
-                web("SCORM の成績一覧", "play.rectangle", "course.php/\(course.id)/#scorm-report")
-                web("学習カルテ", "person.text.rectangle", "course.php/\(course.id)/#carte")
+                web("SCORM の成績一覧", "play.rectangle", "scormResultView.php")
+                web("学習カルテ", "person.text.rectangle", "carte.php")
             }
         }
         .headerProminence(.increased)
@@ -119,6 +118,7 @@ struct Loaded<Value, Content: View>: View {
 }
 
 private struct ScoresView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let course: Course
 
     var body: some View {
@@ -127,7 +127,7 @@ private struct ScoresView: View {
                 Section {
                     ForEach(Array(group.rows.enumerated()), id: \.offset) { _, row in
                         RowLayout { Text(row.title).fontWeight(row.kind == "foot" ? .semibold : .regular) } detail: {
-                            VStack(alignment: .trailing, spacing: 2) {
+                            VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
                                 Text(score(row.score)).monospacedDigit()
                                     .foregroundStyle(row.score.contains(/\d/) && !row.score.contains("*") ? .primary : .secondary)
                                 if !row.average.isEmpty { Text("平均 \(row.average)").font(.subheadline).monospacedDigit().foregroundStyle(.secondary) }

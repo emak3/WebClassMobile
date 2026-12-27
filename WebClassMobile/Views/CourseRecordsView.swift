@@ -168,7 +168,7 @@ struct CourseAttendanceDetailView: View {
     }
 }
 
-/// コースのタイムライン。投稿ごとに、書いた人、日時、本文をまとめる
+/// コースのタイムライン。月ごとにまとめ、投稿は題名と日時、冒頭だけを見せる
 struct CourseTimelineView: View {
     @Environment(AppModel.self) private var model
     let course: Course
@@ -181,10 +181,23 @@ struct CourseTimelineView: View {
 
     private var web: WebTarget { .tool("タイムライン", "course.php/\(course.id)/#timeline", in: course) }
 
+    private var authors: Set<String> { Set((page?.posts ?? []).map(\.author).filter { !$0.isEmpty }) }
+    private var months: [(title: String, posts: [TimelinePost])] {
+        (page?.posts ?? []).reduce(into: []) { result, post in
+            if let last = result.last, last.title == post.month { result[result.count - 1].posts.append(post) } else { result.append((post.month, [post])) }
+        }
+    }
+
     var body: some View {
         List {
-            ForEach(Array((page?.posts ?? []).enumerated()), id: \.offset) { _, post in
-                Section { PostView(post: post) { model.open(web) } }
+            ForEach(Array(months.enumerated()), id: \.offset) { index, month in
+                Section {
+                    ForEach(Array(month.posts.enumerated()), id: \.offset) { _, post in
+                        PostRow(post: post, course: course, showsAuthor: authors.count > 1)
+                    }
+                } header: { if !month.title.isEmpty { Text(month.title) } } footer: {
+                    if index == months.count - 1, authors.count == 1, let author = authors.first { Text("投稿者は \(author) です。") }
+                }
             }
             if let page, page.hasMore, !page.posts.isEmpty {
                 Section {
@@ -196,7 +209,7 @@ struct CourseTimelineView: View {
             }
         }
         .tightTop()
-        .listSectionSpacing(.compact)
+        .headerProminence(.increased)
         .stateOverlay {
             if let page {
                 if page.posts.isEmpty { ContentUnavailableView("投稿はまだありません", systemImage: "text.bubble") }
@@ -221,6 +234,7 @@ struct CourseTimelineView: View {
     private func load() async {
         guard !model.isDemo else { error = "サンプル表示中は読み込めません。"; return }
         error = nil
+        moreError = nil
         do { page = try await model.client.timeline(course, depth: depth) }
         catch is CancellationError {} catch { if page == nil { self.error = error.localizedDescription } else { moreError = error.localizedDescription } }
     }
@@ -236,22 +250,78 @@ struct CourseTimelineView: View {
     }
 }
 
-private struct PostView: View {
+/// 1投稿を1行にし、続きがあるときだけ全文を開けるようにする
+private struct PostRow: View {
     let post: TimelinePost
-    let open: () -> Void
+    let course: Course
+    let showsAuthor: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            RowLayout {
-                Text(post.author.isEmpty ? "投稿" : post.author).font(.subheadline.weight(.semibold))
-            } detail: {
-                Text(post.dateText).font(.subheadline).foregroundStyle(.secondary)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            if !post.body.isEmpty { Text(post.body.linked).textSelection(.enabled) }
-        }
-        .padding(.vertical, 4)
-        if post.hasMedia { Button("画像や添付を見る", systemImage: "paperclip", action: open) }
+        if post.hasMore { NavigationLink(value: TimelinePostRoute(course: course, post: post)) { content } } else { content }
     }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(post.title.isEmpty ? (post.images.isEmpty ? "投稿" : "画像") : post.title).lineLimit(post.hasMore ? 3 : nil)
+            if !post.preview.isEmpty { Text(post.preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+            RowLayout {
+                Text(post.dayText).monospacedDigit()
+            } detail: {
+                if showsAuthor, !post.author.isEmpty { Text(post.author) }
+            }
+            .font(.subheadline).foregroundStyle(.secondary)
+            if !post.images.isEmpty { Label("画像\(post.images.count)枚", systemImage: "photo").font(.subheadline).foregroundStyle(.secondary) }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct TimelinePostRoute: Hashable {
+    let course: Course
+    let post: TimelinePost
+}
+
+/// 投稿の全文。「【出欠席】」のような見出しごとに区切る
+struct TimelinePostView: View {
+    @Environment(AppModel.self) private var model
+    let route: TimelinePostRoute
+    @State private var file: Attachment?
+
+    private var web: WebTarget { .tool("タイムライン", "course.php/\(route.course.id)/#timeline", in: route.course) }
+
+    var body: some View {
+        let post = route.post, parts = post.parts
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !post.title.isEmpty { Text(post.title).font(.title3.bold()).accessibilityAddTraits(.isHeader) }
+                    Text([post.author, post.dateText].filter { !$0.isEmpty }.joined(separator: "\n"))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                if let first = parts.first, first.title.isEmpty { text(first) }
+            }
+            ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                if !part.title.isEmpty { Section(part.title) { if !part.body.isEmpty { text(part) } } }
+            }
+            if !post.images.isEmpty || post.hasMedia {
+                Section("添付") {
+                    ForEach(post.images) { image in
+                        Button { file = image } label: { Label { Text(image.name).foregroundStyle(Color.primary) } icon: { OpticalSymbol("photo") } }
+                    }
+                    if post.hasMedia { Button("動画や音声を WebClass で見る") { model.open(web) } }
+                }
+            }
+            SummarySection(text: post.body.map(\.text).joined())
+        }
+        .tightTop()
+        .headerProminence(.increased)
+        .navigationTitle("投稿")
+        .navigationSubtitle(route.course.shortName)
+        .navigationBarTitleDisplayMode(.inline)
+        .opensWebClassLinks()
+        .sheet(item: $file) { FileSheet(file: $0, web: web) }
+    }
+
+    private func text(_ part: TimelinePost.Part) -> some View { Text(part.body.linked).textSelection(.enabled) }
 }
