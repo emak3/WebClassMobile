@@ -59,6 +59,8 @@ enum Scripts {
     if (error && error.textContent.trim() && (sent || steps.user)) return reply('rejected', error.textContent.replace(/\\s+/g, ' ').trim().slice(0, 200));
     if ($('input[name=otc],[id^="idDiv_SAOTC"],[id^="idDiv_SAASDS"],#idRichContext_DisplaySign,#ProofUpDescription,#ChangePasswordDescription,#iNewPassword,input[name=newpasswd],input[name=NewPassword]')) return reply('extra');
     const pass = $('input[type=password]');
+    // 共通アカウントの ID とパスワードは、学校自身のログイン欄には入れない
+    if (pass && origins.length > 1 && location.origin === origins[0]) return reply('wait');
     if (pass) {
       if (steps.pass) return reply('wait');
       // 送った後の新しいページで、もう一度聞かれている

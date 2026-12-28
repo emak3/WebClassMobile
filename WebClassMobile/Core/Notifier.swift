@@ -200,6 +200,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// 新しいものを調べて知らせる。使える時間は30秒ほどなので、しばらく見ていないコースから順に読む
     func check(_ model: AppModel) async {
         schedule()
+        School.shared.restore()
         // 回答や教材を開いたままのときは、その画面の邪魔をしない
         guard settings.watches, !model.isDemo, !model.client.isInteractive, UserDefaults.standard.bool(forKey: "hasSignedIn"), School.shared.webClass != nil else { return }
         // 合図と iOS の予定が重なっても、読むのは一度だけ

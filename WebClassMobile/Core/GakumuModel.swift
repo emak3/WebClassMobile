@@ -112,7 +112,9 @@ final class GakumuModel {
     /// 自動ログインの途中
     private(set) var isReconnecting = false
     /// 保存した情報が受け付けられず、自動ログインをやめた理由
-    private(set) var reconnectError: String?
+    private(set) var reconnectError: String? = UserDefaults.standard.string(forKey: GakumuModel.stoppedKey)
+    /// 断られた理由。残っている間は、保存した情報を送らない
+    private static let stoppedKey = "gakumuLoginStopped"
     @ObservationIgnored private var reconnecting: Task<Bool, Error>?
     /// 理由のわからない失敗の後、次に自動ログインを試してよい時刻
     @ObservationIgnored private var retryAfter = Date.distantPast
@@ -150,10 +152,15 @@ final class GakumuModel {
         auth = .signedIn
         session += 1
         save()
-        reconnectError = nil
+        resumeLogin()
         guard saves else { forgetLogin(); return true }
         savesLogin = login.save(.gakumu)
         return savesLogin
+    }
+
+    private func resumeLogin() {
+        reconnectError = nil
+        UserDefaults.standard.removeObject(forKey: Self.stoppedKey)
     }
 
     /// 保存した ID とパスワードを消す。今のログインはそのまま続く
@@ -166,7 +173,7 @@ final class GakumuModel {
     /// 保存していないときや、受け付けられなかったときは false
     private func reconnect() async throws -> Bool {
         if let reconnecting { return try await reconnecting.value }
-        guard retryAfter < .now, let saved = SavedLogin.load(.gakumu) else { return false }
+        guard retryAfter < .now, UserDefaults.standard.string(forKey: Self.stoppedKey) == nil, let saved = SavedLogin.load(.gakumu) else { return false }
         let current = generation
         let task = Task { () throws -> Bool in
             do {
@@ -180,7 +187,7 @@ final class GakumuModel {
                 guard current == generation else { return false }
                 // 間違った情報を送り続けるとアカウントが止められることがあるので、ここでやめる。
                 // 受付時間外などの案内なら、情報は残して間を空ける
-                if message.contains(/パスワード|ユーザ|ID|ＩＤ|アカウント|ロック/) { forgetLogin() } else { retryAfter = .now + 30 * 60 }
+                if message.contains(/パスワード|ユーザ|ID|ＩＤ|アカウント|ロック/) { UserDefaults.standard.set(message, forKey: Self.stoppedKey) } else { retryAfter = .now + 30 * 60 }
                 reconnectError = message
                 return false
             }
@@ -194,7 +201,7 @@ final class GakumuModel {
     /// 学務システムのページでログインしたとき。ログインの情報はアプリ内で共有している
     func signedInOnPage() {
         auth = .signedIn
-        reconnectError = nil
+        resumeLogin()
         session += 1
     }
 
@@ -203,7 +210,7 @@ final class GakumuModel {
         generation += 1
         let wasSignedIn = auth == .signedIn && !isDemo
         forgetLogin()
-        reconnectError = nil
+        resumeLogin()
         cache = GakumuCache()
         records = [:]
         isDemo = false

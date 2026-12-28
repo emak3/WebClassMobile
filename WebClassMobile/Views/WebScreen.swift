@@ -284,6 +284,21 @@ struct LoginView: View {
         .task {
             controller.onFinish = { view in Task { await check(view) } }
             controller.load(Site.login)
+            await fill()
+        }
+    }
+
+    /// 自動ログインの情報があれば入れておく。確認コードなどは利用者が続ける
+    private func fill() async {
+        guard let login = WebClassLogin.shared.fillable else { return }
+        var sent = false
+        while !finished, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let view = controller.top, let step = await LoginStep.run(in: view, login, sent: sent) else { continue }
+            if step.state == "sent" { sent = true }
+            guard step.state == "rejected" else { continue }
+            if let message = step.message, !message.isEmpty { WebClassLogin.shared.failed(ClientError.loginRejected(message)) }
+            return
         }
     }
 

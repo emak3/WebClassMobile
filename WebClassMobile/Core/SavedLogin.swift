@@ -1,6 +1,5 @@
 import Foundation
 import Security
-import UIKit
 
 /// 自動ログインに使う ID とパスワード。
 /// iOS のキーチェーンが暗号化して持つ。iCloud やほかの端末には渡らない
@@ -17,19 +16,22 @@ struct SavedLogin: Codable, Equatable {
     }
 
     static func load(_ place: Place) -> SavedLogin? {
-        // キーチェーンはアプリを削除しても残る。入れ直した直後に、前の人の情報でログインしないようにする
-        guard UserDefaults.standard.bool(forKey: place.installedKey) else {
-            // 再起動してから一度もロックを外していないと設定を読めないので、消さずに次を待つ
-            if UIApplication.shared.isProtectedDataAvailable { delete(place) }
-            return nil
-        }
+        // キーチェーンはアプリを削除しても残る。入れ直した直後に、前の人の情報でログインしないようにする。
+        // 再起動の直後など設定をまだ読めないこともあるので、ここでは使わないだけにして消さない
+        guard UserDefaults.standard.bool(forKey: place.installedKey) else { return nil }
+        School.shared.restore()
         var query = place.query
         query[kSecReturnData] = true
         query[kSecMatchLimit] = kSecMatchLimitOne
         var result: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
-        guard let saved = try? JSONDecoder().decode(SavedLogin.self, from: data), let site = place.site, saved.site == site else { delete(place); return nil }
+        guard let saved = try? JSONDecoder().decode(SavedLogin.self, from: data), let site = place.site, saved.site == site else { return nil }
         return saved
+    }
+
+    /// アプリを入れ直した後に残っていた、前の情報を消す。接続先を入力したときに呼ぶ
+    static func clearLeftovers() {
+        for place in [Place.webClass, .gakumu] where !UserDefaults.standard.bool(forKey: place.installedKey) { delete(place) }
     }
 
     /// 保存できたかを返す

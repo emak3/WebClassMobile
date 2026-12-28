@@ -273,19 +273,25 @@ struct NoticeRow: View {
 /// ログイン切れや更新の失敗を、操作を止めずに一覧の先頭で伝える
 struct StatusSection: View {
     @Environment(AppModel.self) private var model
+    private let login = WebClassLogin.shared
 
     var body: some View {
-        if model.auth == .signedOut {
+        if model.auth == .signedOut, model.isLoadingHome {
             Section {
-                Button("ログイン") { model.showsLogin = true }
+                HStack(spacing: 12) { ProgressView(); Text("ログインしています") }.accessibilityElement(children: .combine)
+            }
+        } else if model.auth == .signedOut {
+            Section {
+                Button("ログイン") { Task { await model.signInAgain() } }
+                if !login.isSaved { Button("自動ログインを設定") { model.setsLogin = true } }
             } header: {
                 Label("ログインが必要です", optical: "person.crop.circle.badge.exclamationmark")
             } footer: {
-                Text("前回取得した内容を表示しています。")
+                Text(login.problem.map { "自動ログインを止めています。\n\($0)" } ?? "前回取得した内容を表示しています。")
             }
         } else if let error = model.refreshError {
             Section {
-                Button("もう一度試す") { Task { await model.refresh() } }
+                Button("もう一度試す") { Task { login.retryNow(); await model.refresh() } }
             } header: {
                 Label("更新できませんでした", optical: "exclamationmark.triangle")
             } footer: {

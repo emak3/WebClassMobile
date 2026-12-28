@@ -24,6 +24,7 @@ struct RootView: View {
             }
         }
         .fullScreenCover(isPresented: $model.showsLogin) { LoginFlow() }
+        .sheet(isPresented: $model.setsLogin) { WebClassLoginSheet() }
         .fullScreenCover(item: $model.webTarget) { WebScreen(target: $0) }
         // 回答は長く続く作業なので全画面、ファイルを1つ渡すだけの提出はシートで開く
         .fullScreenCover(item: $model.quiz) { QuizView(session: $0) }
@@ -49,7 +50,7 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { Notifier.shared.schedule() }
             if phase == .background { leftAt = .now }
-            if phase == .active { gakumu.restore() }
+            if phase == .active { gakumu.restore(); Task { await model.reconnect() } }
             if phase == .active, let left = leftAt {
                 leftAt = nil
                 if left.timeIntervalSinceNow < -15 * 60, model.auth == .signedIn { Task { await model.refresh() } }

@@ -22,9 +22,34 @@ enum ClientError: LocalizedError {
         case .unsupported: "この教材はアプリ内の表示に対応していません。"
         case .loginRejected(let message): message
         case .extraStep: "ログインに、確認コードの入力やスマートフォンでの承認などが必要です。「ログイン」から自分でログインしてください。"
-        case .loginStuck(let page): "ログインの途中の\(page.isEmpty ? "" : "「\(page)」という")画面で止まりました。「ログイン」から自分でログインしてください。"
+        case .loginStuck(let page): "自動ログインが、途中の\(page.isEmpty ? "" : "「\(page)」という")画面で止まりました。"
         case .network(let message), .rejected(let message): message
         }
+    }
+}
+
+/// アプリが動いていた時間だけを数える。iOS に裏で止められていた間を、応答がなかった時間と間違えないため
+private struct ActiveClock {
+    private var last = Date.now
+    private(set) var seconds = 0.0
+    mutating func tick() {
+        let now = Date.now
+        seconds += min(max(now.timeIntervalSince(last), 0), 2)
+        last = now
+    }
+}
+
+/// ログインページを一歩進めた結果
+struct LoginStep: Decodable {
+    let state: String
+    let message, page, heading: String?
+    let atSchool: Bool?
+
+    /// ページの作りに触られないよう、ページのスクリプトとは別の場所で動かす
+    static func run(in webView: WKWebView, _ login: SavedLogin, sent: Bool) async -> LoginStep? {
+        guard let json = try? await webView.callAsyncJavaScript(Scripts.signIn, arguments: [
+            "user": login.user, "password": login.password, "origins": WebClassLogin.origins, "sent": sent], in: nil, contentWorld: .defaultClient) as? String else { return nil }
+        return try? JSONDecoder().decode(LoginStep.self, from: Data(json.utf8))
     }
 }
 
@@ -578,10 +603,14 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
             if let login {
                 do { try await enter(login) } catch {
                     WebClassLogin.shared.failed(error)
-                    switch error { case ClientError.loginRejected, ClientError.extraStep, ClientError.loginStuck: throw ClientError.needsLogin; default: throw error }
+                    // 利用者の操作が要るときだけ、ログインを求める
+                    throw WebClassLogin.shared.problem == nil ? error : ClientError.needsLogin
                 }
+                WebClassLogin.shared.succeeded()
             } else {
-                try await wait { $0.loggedIn && $0.complete }
+                do { try await wait { $0.loggedIn && $0.complete } } catch ClientError.needsLogin where WebClassLogin.shared.isWaiting {
+                    throw ClientError.loginStuck("")
+                }
             }
             if url != Site.root {
                 try await load(url)
@@ -599,33 +628,33 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     /// ログインページに ID とパスワードを入れ、WebClass に着くまで進める。パスワードを送るのは一度だけ
     private func enter(_ login: SavedLogin) async throws {
-        struct Step: Decodable { let state: String; let message, page, heading: String?; let atSchool: Bool? }
-        let started = Date.now, origins = WebClassLogin.origins
-        var sent = false, reopened = false, page = "", since = Date.now
-        while Date.now.timeIntervalSince(started) < 60 {
+        var clock = ActiveClock(), sent = false, page = "", since = 0.0
+        // 学校のページで止まったときの開き直し先
+        var reopens = [Site.root, Site.login]
+        while clock.seconds < 60 {
             if interactive > 0 { webView.stopLoading(); throw ClientError.interrupted }
             if let failure { throw ClientError.network(failure) }
             try await Task.sleep(for: .milliseconds(300))
-            // ページの作りに触られないよう、ページのスクリプトとは別の場所で動かす
-            guard let json = try? await webView.callAsyncJavaScript(Scripts.signIn, arguments: [
-                "user": login.user, "password": login.password, "origins": origins, "sent": sent], in: nil, contentWorld: .defaultClient) as? String,
-                let step = try? JSONDecoder().decode(Step.self, from: Data(json.utf8)) else { continue }
+            clock.tick()
+            guard let step = await LoginStep.run(in: webView, login, sent: sent) else { continue }
             switch step.state {
             case "done": return
             case "sent": sent = true
-            case "rejected": throw ClientError.loginRejected(step.message.flatMap { $0.isEmpty ? nil : $0 } ?? "ID かパスワードが正しくありません。")
+            case "rejected":
+                if let message = step.message, !message.isEmpty { throw ClientError.loginRejected(message) }
+                // 理由が書かれずにもう一度聞かれただけでは、間違いとは限らない
+                throw School.shared.usesSSO ? ClientError.loginStuck(step.heading ?? "") : ClientError.loginRejected("ID かパスワードが正しくありません。")
             case "extra": throw ClientError.extraStep
             default: break
             }
             // 同じ画面のまま進まないとき
-            if step.state != "wait" || step.page != page { (page, since) = (step.page ?? "", .now) }
-            guard !page.isEmpty, Date.now.timeIntervalSince(since) > 8 else { continue }
-            if step.atSchool == true, !reopened {
-                reopened = true
-                try await load(Site.root)
-            } else { throw ClientError.loginStuck(step.heading ?? "") }
+            if step.state != "wait" || step.page != page { (page, since) = (step.page ?? "", clock.seconds) }
+            guard !page.isEmpty, clock.seconds - since > (step.atSchool == true ? 8 : 15) else { continue }
+            guard step.atSchool == true, !reopens.isEmpty else { throw ClientError.loginStuck(step.heading ?? "") }
+            (page, since) = ("", clock.seconds)
+            try await load(reopens.removeFirst())
         }
-        throw ClientError.timeout
+        throw sent ? ClientError.loginStuck("") : ClientError.timeout
     }
 
     private func load(_ url: URL) async throws {
@@ -636,20 +665,20 @@ final class WebClassClient: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func wait(until ready: (Probe) -> Bool) async throws {
-        let started = Date.now
-        var loginSince: Date?
-        while Date.now.timeIntervalSince(started) < 30 {
+        var clock = ActiveClock(), loginSince: Double?
+        while clock.seconds < 30 {
             if interactive > 0 { webView.stopLoading(); throw ClientError.interrupted }
             if let failure { throw ClientError.network(failure) }
             try await Task.sleep(for: .milliseconds(200))
+            clock.tick()
             guard let probe = try? await decode(Probe.self, Scripts.probe), !probe.stale else { continue }
             if ready(probe) { return }
             // ログイン画面に留まっているかを、自動転送と区別して判定する
             let atLogin = probe.complete && !probe.loggedIn && (probe.form || probe.host == Site.host)
             if atLogin {
-                let since = loginSince ?? .now
+                let since = loginSince ?? clock.seconds
                 loginSince = since
-                if Date.now.timeIntervalSince(since) > (probe.form ? 1.5 : 5) { throw ClientError.needsLogin }
+                if clock.seconds - since > (probe.form ? 1.5 : 5) { throw ClientError.needsLogin }
             } else {
                 loginSince = nil
             }

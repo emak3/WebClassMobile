@@ -9,6 +9,8 @@ struct WebClassLoginView: View {
     @State private var isBusy = false
     @State private var errorMessage: String?
     @State private var confirms = false
+    /// 保存したものを、新しい ID とパスワードに入れ替える
+    @State private var replaces = false
     @FocusState private var focus: Field?
     private enum Field { case user, password }
 
@@ -16,7 +18,7 @@ struct WebClassLoginView: View {
     private var canSubmit: Bool { !user.isEmpty && !password.isEmpty && !isBusy }
 
     var body: some View {
-        Group { if login.isSaved { saved } else { form } }
+        Group { if login.isSaved, !replaces { saved } else { form } }
             .navigationTitle("WebClass の自動ログイン")
             .navigationBarTitleDisplayMode(.inline)
     }
@@ -28,6 +30,7 @@ struct WebClassLoginView: View {
                 if let problem = login.problem { MarkedText(problem, symbol: "exclamationmark.triangle.fill", color: .red) }
             } footer: { Text("ログインが切れたときに、保存した ID とパスワードでログインし直します。") }
             Section {
+                if login.problem != nil { Button("ID とパスワードを入れ直す") { replaces = true } }
                 Button("保存した ID とパスワードを削除", role: .destructive) { confirms = true }
                     .confirmationDialog("自動ログインをやめますか?", isPresented: $confirms, titleVisibility: .visible) {
                         Button("削除", role: .destructive) { login.forget() }
@@ -75,11 +78,25 @@ struct WebClassLoginView: View {
             do {
                 try await login.save(user: user.trimmingCharacters(in: .whitespaces), password: password)
                 password = ""
+                replaces = false
                 if model.auth == .signedOut { model.loginSucceeded() }
             } catch {
                 errorMessage = error.localizedDescription
                 AccessibilityNotification.Announcement(error.localizedDescription).post()
             }
         }
+    }
+}
+
+/// ログインの案内から開くとき。設定できたら閉じる
+struct WebClassLoginSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            WebClassLoginView()
+                .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("閉じる", systemImage: "xmark", role: .close) { dismiss() } } }
+        }
+        .onChange(of: WebClassLogin.shared.isSaved) { _, isSaved in if isSaved { dismiss() } }
     }
 }

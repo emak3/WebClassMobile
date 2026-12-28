@@ -14,7 +14,14 @@ final class School {
     private static let webClassKey = "webClassAddress", gakumuKey = "gakumuAddress", ssoKey = "usesSSO"
 
     private init() {
+        usesSSO = true
+        restore()
+    }
+
+    /// 再起動してから一度もロックを外していないと設定を読めない。その間に起動していたら、後で読み直す
+    func restore() {
         let saved = UserDefaults.standard
+        guard webClass == nil, saved.string(forKey: Self.webClassKey) != nil else { return }
         webClass = saved.string(forKey: Self.webClassKey).flatMap { Self.webClassRoot($0) }
         gakumu = saved.string(forKey: Self.gakumuKey).flatMap { Self.gakumuRoot($0) }
         usesSSO = saved.object(forKey: Self.ssoKey) == nil || saved.bool(forKey: Self.ssoKey)
@@ -26,6 +33,7 @@ final class School {
         store.set(webClass.absoluteString, forKey: Self.webClassKey)
         store.set(gakumu?.absoluteString, forKey: Self.gakumuKey)
         store.set(usesSSO, forKey: Self.ssoKey)
+        SavedLogin.clearLeftovers()
         WebClassLogin.shared.reload()
     }
 

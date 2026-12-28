@@ -29,6 +29,8 @@ final class AppModel {
     private(set) var refreshError: String?
     var webTarget: WebTarget?
     var showsLogin = false
+    /// 自動ログインの設定を開く
+    var setsLogin = false
     var submission: ReportSubmission?
     var quiz: QuizSession?
     /// 提出画面を閉じた後に WebClass のページで開く
@@ -92,6 +94,7 @@ final class AppModel {
         guard auth == .checking else { return }
         if ProcessInfo.processInfo.arguments.contains("-demo") { return enterDemo() }
         restore()
+        School.shared.restore()
         guard School.shared.webClass != nil else { auth = .signedOut; return }
         // 初回は待たせずにログイン案内を出す
         if snapshot == nil, !UserDefaults.standard.bool(forKey: "hasSignedIn") { auth = .signedOut; return }
@@ -119,6 +122,23 @@ final class AppModel {
         let targets = reportTargets
         if isStale || hasMissing || targets.contains(where: { $0.execCount == nil }) { startSync() }
         else if !targets.isEmpty || !quizTargets.isEmpty { startSync(coursesToo: false) }
+    }
+
+    /// 自動ログインが使えるならそれで、使えないときや足りないときはログインページで
+    func signInAgain() async {
+        let login = WebClassLogin.shared
+        guard login.isOn else { showsLogin = true; return }
+        login.retryNow()
+        await refresh()
+        if auth == .signedOut { showsLogin = true }
+    }
+
+    /// アプリに戻ったとき。裏で切れていたログインを、押されるのを待たずにつなぎ直す
+    func reconnect() async {
+        School.shared.restore()
+        WebClassLogin.shared.reload()
+        guard auth == .signedOut, snapshot != nil, WebClassLogin.shared.usable != nil else { return }
+        await refresh()
     }
 
     func loginSucceeded() {
