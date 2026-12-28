@@ -84,12 +84,12 @@ struct TaskEntity: IndexedEntity {
 
     var state: String { isDone ? "提出済み" : (due ?? .distantFuture) < .now ? "期限切れ" : "未提出" }
     var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(title: "\(title)", subtitle: "\([course, due.map { "\($0.jpDateTime)まで" } ?? ""].filter { !$0.isEmpty }.joined(separator: "・"))",
+        DisplayRepresentation(title: "\(title)", subtitle: "\([course, due.map { "\($0.deadlineDate)まで" } ?? ""].filter { !$0.isEmpty }.joined(separator: "・"))",
                               image: .init(systemName: "checklist"))
     }
     var attributeSet: CSSearchableItemAttributeSet {
         let set = defaultAttributeSet
-        set.contentDescription = [course, category, due.map { "締切 \($0.jpDateTime)" } ?? "", state].filter { !$0.isEmpty }.joined(separator: "・")
+        set.contentDescription = [course, category, due.map { "締切 \($0.deadlineDate)" } ?? "", state].filter { !$0.isEmpty }.joined(separator: "・")
         set.dueDate = due
         return set
     }
@@ -98,7 +98,7 @@ struct TaskEntity: IndexedEntity {
 extension TaskEntity: Transferable {
     static var transferRepresentation: some TransferRepresentation {
         ProxyRepresentation { (task: TaskEntity) in
-            ["課題: \(task.title)", "科目: \(task.course)", "種類: \(task.category)", "締切: \(task.due?.jpDateTime ?? "なし")", "状態: \(task.state)"].joined(separator: "\n")
+            ["課題: \(task.title)", "科目: \(task.course)", "種類: \(task.category)", "締切: \(task.due?.deadlineDate ?? "なし")", "状態: \(task.state)"].joined(separator: "\n")
         }
     }
 }

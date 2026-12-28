@@ -44,8 +44,26 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for private data
+        run: scripts/check_private.sh
+      - name: Test the notification server
+        run: node --test server/worker.test.js
+      - name: Test the app
+        run: scripts/test.sh > test.log 2>&1 || { grep -E "error:|✘" test.log || tail -50 test.log; exit 1; }
+
   release:
-    needs: build
+    needs: [build, test]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10

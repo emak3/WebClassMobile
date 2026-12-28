@@ -29,10 +29,10 @@ struct CheckTasksIntent: AppIntent {
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<[TaskEntity]> & ProvidesDialog & ShowsSnippetView {
         let model = try IntentStore.model()
-        let tasks = model.openTasks.filter { span.contains($0.end!) }.map(TaskEntity.init)
+        let tasks = model.openTasks.filter { span.contains($0.end!.deadlineDay) }.map(TaskEntity.init)
         var text = tasks.isEmpty ? "\(span.phrase)の課題で、未提出のものはありません。" : "\(span.phrase)の未提出の課題は\(tasks.count)件です。"
         if let first = tasks.first, let due = first.due {
-            text += tasks.count == 1 ? "\(first.course)の「\(first.title)」で、締切は\(due.jpDateTime)です。" : "いちばん近いのは\(first.course)の「\(first.title)」で、締切は\(due.jpDateTime)です。"
+            text += tasks.count == 1 ? "\(first.course)の「\(first.title)」で、締切は\(due.deadlineDate)です。" : "いちばん近いのは\(first.course)の「\(first.title)」で、締切は\(due.deadlineDate)です。"
         }
         // 古い情報を、今の状態のように伝えない
         if let date = model.snapshot?.lastFullSync {

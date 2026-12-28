@@ -42,8 +42,8 @@ iOS 26 以降と [AltStore Classic](https://altstore.io) が必要です。
 - WebClass には学校のログインページから直接ログインします。
 - WebClass の自動ログインを選んだときだけ、ID とパスワードを iOS のキーチェーンに保存します。入れるのは、入力した学校の WebClass と Microsoft のログインページだけです。ロック中も通知の確認をするため、再起動後に一度ロックを外すとアプリが読み出せます。受け付けられなかったときは、入れ直すかログインし直すまで送りません。
 - 学務システムの自動ログインを選ぶと、ID とパスワードを iOS のキーチェーンに保存します。入力した接続先以外には送らず、iCloud やほかの端末にも渡りません。
-- 時間割や成績などの保存データは、端末のロック中は読めない形で保存し、バックアップから除いています。ログアウトすると消えます。
-- 学校のサーバーとの通信は https だけです。
+- 時間割や成績などの保存データは、端末のロック中は読めない形で保存し、バックアップから除いています。開いた資料もロック中は読めません。ログインの Cookie もバックアップに含めません。ログアウトすると消えます。
+- 学校のサーバーとの通信は https だけです。本文のリンクから開けるのは、Web ページ、メール、電話だけです。
 - 通知は端末の中だけで作り、このリポジトリのリリースは外部の通知サーバーを使いません。ロック中でも比べられるように、前に見たものの印だけは、一度ロックを外した後なら読める形で残します。印は元に戻せない形にした ID で、題名などは含みません。
 
 弱点を見つけたときは [SECURITY.md](SECURITY.md) を読んでください。
@@ -53,7 +53,19 @@ iOS 26 以降と [AltStore Classic](https://altstore.io) が必要です。
 Xcode 27 以降で `WebClassMobile.xcodeproj` を開きます。新着の確認を早める[合図のサーバー](server/README.md)は、自分で署名してビルドするときだけ使えます。外部のライブラリは使っていません。
 
 ```bash
-scripts/build_ipa.sh
+scripts/build_ipa.sh       # 署名なしの ipa を作る
+scripts/test.sh            # シミュレーターでテストする
+scripts/check_private.sh   # 学校のアドレスや鍵が入っていないかを確かめる
 ```
 
-`main` に入れると GitHub Actions がビルドします。プロジェクトの `MARKETING_VERSION` を上げると、署名なしの ipa と AltStore 用のソースが自動でリリースされます。
+| 場所 | 内容 |
+| --- | --- |
+| `Core/App` | アプリ全体の状態、課題の確認、通知、検索 |
+| `Core/Model` | コースや教材のデータ。課題一覧に何を載せるかは `Tasks.swift` で決める |
+| `Core/WebClass` | WebClass への接続とログイン |
+| `Core/Scripts` | WebClass のページを読む JavaScript。WebClass の画面が変わったら、まずここを直す |
+| `Core/Pages`、`Core/Quiz`、`Core/Gakumu` | 機能ごとのデータと処理 |
+| `Views` | 画面。`Shared` は共通の部品 |
+| `WebClassMobileTests` | テスト。学校の名前や本物のページの内容は使わず、架空のものだけを使う |
+
+`main` に入れると GitHub Actions がテストとビルドをします。プロジェクトの `MARKETING_VERSION` を上げると、署名なしの ipa と AltStore 用のソースが自動でリリースされます。
